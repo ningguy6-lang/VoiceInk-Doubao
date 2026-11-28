@@ -1,0 +1,355 @@
+name: Build & Release macOS
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+      - 'BUILDING.md'
+      - 'LICENSE'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish (defaults to rolling "latest")'
+        required: false
+        default: 'latest'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Build macOS (Apple Silicon arm64)
+    runs-on: macos-26
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Xcode and build tools
+        run: |
+          echo "=== Available Xcode installations ==="
+          ls -d /Applications/Xcode*.app || true
+          echo "=== Active Xcode ==="
+          xcode-select -p
+          xcodebuild -version
+          swift --version
+          if ! command -v cmake >/dev/null 2>&1; then
+            echo "Installing cmake via Homebrew..."
+            brew install cmake
+          fi
+          cmake --version
+
+      - name: Cache whisper.xcframework
+        id: cache-whisper
+        uses: actions/cache@v4
+        with:
+          path: ~/VoiceInk-Dependencies/whisper.cpp/build-apple/whisper.xcframework
+          key: whisper-xcframework-macos-arm64-${{ hashFiles('scripts/build-whisper-macos.sh') }}-v1
+
+      - name: Build whisper.xcframework (macOS arm64)
+        if: steps.cache-whisper.outputs.cache-hit != 'true'
+        env:
+          WHISPER_ARCHS: arm64
+        run: |
+          chmod +x scripts/build-whisper-macos.sh
+          bash scripts/build-whisper-macos.sh
+
+      - name: Verify whisper.xcframework exists
+        run: |
+          test -d "$HOME/VoiceInk-Dependencies/whisper.cpp/build-apple/whisper.xcframework"
+          ls -la "$HOME/VoiceInk-Dependencies/whisper.cpp/build-apple/whisper.xcframework"
+
+      - name: Cache SwiftPM packages
+        uses: actions/cache@v4
+        with:
+          path: .local-build/SourcePackages
+          key: spm-macos-arm64-${{ hashFiles('VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}-v1
+          restore-keys: |
+            spm-macos-arm64-
+
+      - name: Configure macOS code signing
+        id: signing
+        env:
+          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "${MACOS_SIGNING_P12_BASE64}" ] && [ -n "${MACOS_SIGNING_P12_PASSWORD}" ]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/voiceink-signing.keychain-db"
+            KEYCHAIN_PASSWORD="$(/usr/bin/openssl rand -base64 24 | tr -d '\r\n')"
+            P12_PATH="${RUNNER_TEMP}/signing.p12"
+            CRT_PATH="${RUNNER_TEMP}/signing.crt"
+            EXPECTED_CN="${MACOS_SIGNING_IDENTITY:-VoiceInk Local Signing}"
+
+            umask 077
+            printf '%s' "${MACOS_SIGNING_P12_BASE64}" | /usr/bin/base64 --decode > "${P12_PATH}"
+
+            security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+
+            EXISTING_KEYCHAINS=()
+            while IFS= read -r line; do
+              kc="${line#*\"}"
+              kc="${kc%\"*}"
+              if [ -n "${kc}" ]; then
+                EXISTING_KEYCHAINS+=("${kc}")
+              fi
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" "${EXISTING_KEYCHAINS[@]}"
+            security default-keychain -d user -s "${KEYCHAIN_PATH}"
+
+            security import "${P12_PATH}" \
+              -k "${KEYCHAIN_PATH}" \
+              -P "${MACOS_SIGNING_P12_PASSWORD}" \
+              -f pkcs12 \
+              -T /usr/bin/codesign \
+              -T /usr/bin/security \
+              -T /usr/bin/productsign \
+              -A
+
+            security set-key-partition-list \
+              -S apple-tool:,apple:,codesign: \
+              -s -k "${KEYCHAIN_PASSWORD}" \
+              "${KEYCHAIN_PATH}"
+
+            # Trust the self-signed certificate for code signing on the ephemeral runner
+            # so security/xcodebuild recognizes it as a valid signing identity.
+            /usr/bin/openssl pkcs12 \
+              -in "${P12_PATH}" \
+              -passin "env:MACOS_SIGNING_P12_PASSWORD" \
+              -clcerts -nokeys \
+              -out "${CRT_PATH}"
+
+            CERT_SHA1="$(/usr/bin/openssl x509 -in "${CRT_PATH}" -noout -fingerprint -sha1 | cut -d= -f2)"
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "${CRT_PATH}"
+
+            rm -f "${P12_PATH}" "${CRT_PATH}"
+
+            echo "=== Valid code signing identities in build keychain ==="
+            security find-identity -v -p codesigning "${KEYCHAIN_PATH}"
+
+            IDENTITY_HASH="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" \
+              | awk -v cn="\"${EXPECTED_CN}\"" 'index($0, cn) > 0 { print $2; exit }')"
+
+            if [ -z "${IDENTITY_HASH}" ]; then
+              IDENTITY_HASH="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" \
+                | awk '/^[[:space:]]*[0-9]+\)/ { print $2; exit }')"
+            fi
+
+            if [ -z "${IDENTITY_HASH}" ]; then
+              echo "Error: Failed to locate a valid code signing identity after importing P12."
+              exit 1
+            fi
+
+            echo "Using certificate signing identity: ${IDENTITY_HASH} (${EXPECTED_CN})"
+            {
+              echo "identity=${IDENTITY_HASH}"
+              echo "required=YES"
+              echo "keychain=${KEYCHAIN_PATH}"
+              echo "mode=certificate"
+              echo "cert_cn=${EXPECTED_CN}"
+              echo "cert_sha1=${CERT_SHA1}"
+            } >> "${GITHUB_OUTPUT}"
+          else
+            echo "No signing secrets configured; falling back to ad-hoc signing."
+            {
+              echo "identity=-"
+              echo "required=NO"
+              echo "keychain="
+              echo "mode=adhoc"
+              echo "cert_cn=Ad-hoc"
+              echo "cert_sha1=N/A"
+            } >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build VoiceInk (Release arm64)
+        env:
+          SIGNING_IDENTITY: ${{ steps.signing.outputs.identity }}
+          SIGNING_REQUIRED: ${{ steps.signing.outputs.required }}
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain }}
+        run: |
+          set -euo pipefail
+          rm -rf "$PWD/.local-build/Build"
+
+          EXTRA_ARGS=()
+          if [ -n "${KEYCHAIN_PATH}" ]; then
+            EXTRA_ARGS+=("OTHER_CODE_SIGN_FLAGS=--timestamp=none --keychain ${KEYCHAIN_PATH}")
+          fi
+
+          xcodebuild \
+            -project VoiceInk.xcodeproj \
+            -scheme VoiceInk \
+            -configuration Release \
+            -destination "platform=macOS,arch=arm64" \
+            ONLY_ACTIVE_ARCH=YES \
+            -derivedDataPath "$PWD/.local-build" \
+            -xcconfig "$PWD/LocalBuild.xcconfig" \
+            CODE_SIGN_IDENTITY="${SIGNING_IDENTITY}" \
+            CODE_SIGNING_REQUIRED="${SIGNING_REQUIRED}" \
+            CODE_SIGNING_ALLOWED=YES \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGN_ENTITLEMENTS="$PWD/VoiceInk/VoiceInk.local.entitlements" \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) LOCAL_BUILD' \
+            "${EXTRA_ARGS[@]}" \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            build
+
+      - name: Verify code signature and designated requirement
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          set -euo pipefail
+          APP_PATH="$PWD/.local-build/Build/Products/Release/VoiceInk.app"
+          test -d "${APP_PATH}"
+
+          echo "=== Verifying bundle signature (deep + strict) ==="
+          codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
+
+          echo "=== Code signature details ==="
+          codesign -dvvv "${APP_PATH}" 2>&1
+
+          echo "=== Designated Requirement ==="
+          REQ_OUT="$(codesign -d -r- "${APP_PATH}" 2>&1)"
+          echo "${REQ_OUT}"
+
+          echo "=== Entitlements ==="
+          codesign -d --entitlements :- "${APP_PATH}" 2>&1
+
+          if [ "${SIGNING_MODE}" = "certificate" ]; then
+            if printf '%s' "${REQ_OUT}" | grep -q 'cdhash'; then
+              echo "Error: Expected certificate-based designated requirement, but got cdhash!"
+              exit 1
+            fi
+            if ! printf '%s' "${REQ_OUT}" | grep -q 'certificate'; then
+              echo "Error: Designated requirement does not reference the signing certificate!"
+              exit 1
+            fi
+            echo "Verified: Designated Requirement is bound to the stable signing certificate."
+          fi
+
+      - name: Package VoiceInk-macOS-arm64.zip
+        id: package
+        run: |
+          set -euo pipefail
+          APP_PATH="$PWD/.local-build/Build/Products/Release/VoiceInk.app"
+          DIST_DIR="$PWD/dist"
+          rm -rf "${DIST_DIR}"
+          mkdir -p "${DIST_DIR}"
+
+          ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}" "${DIST_DIR}/VoiceInk-macOS-arm64.zip"
+          (cd "${DIST_DIR}" && shasum -a 256 VoiceInk-macOS-arm64.zip > VoiceInk-macOS-arm64.zip.sha256)
+
+          ZIP_SHA256="$(awk '{ print $1 }' "${DIST_DIR}/VoiceInk-macOS-arm64.zip.sha256")"
+          APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Contents/Info.plist" 2>/dev/null || echo 'unknown')"
+          APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_PATH}/Contents/Info.plist" 2>/dev/null || echo 'unknown')"
+
+          ls -lh "${DIST_DIR}"
+          cat "${DIST_DIR}/VoiceInk-macOS-arm64.zip.sha256"
+
+          {
+            echo "sha256=${ZIP_SHA256}"
+            echo "app_version=${APP_VERSION}"
+            echo "app_build=${APP_BUILD}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceInk-macOS-arm64
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          CERT_CN: ${{ steps.signing.outputs.cert_cn }}
+          CERT_SHA1: ${{ steps.signing.outputs.cert_sha1 }}
+          ZIP_SHA256: ${{ steps.package.outputs.sha256 }}
+          APP_VERSION: ${{ steps.package.outputs.app_version }}
+          APP_BUILD: ${{ steps.package.outputs.app_build }}
+          INPUT_RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            RELEASE_TITLE="VoiceInk Doubao ${RELEASE_TAG} (macOS arm64)"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${INPUT_RELEASE_TAG}" ]; then
+            RELEASE_TAG="${INPUT_RELEASE_TAG}"
+            RELEASE_TITLE="VoiceInk Doubao (${RELEASE_TAG} macOS arm64)"
+          else
+            RELEASE_TAG="latest"
+            RELEASE_TITLE="VoiceInk Doubao (Latest macOS arm64)"
+          fi
+
+          SHORT_SHA="${GITHUB_SHA:0:8}"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+
+          cat > dist/RELEASE_NOTES.md << EOF
+          ## VoiceInk Doubao — macOS (Apple Silicon arm64)
+
+          - **App Version**: ${APP_VERSION} (${APP_BUILD})
+          - **Commit**: \`${SHORT_SHA}\`
+          - **Built**: ${BUILD_DATE}
+          - **Signing**: ${SIGNING_MODE} (\`${CERT_CN}\`, SHA-1: \`${CERT_SHA1}\`)
+          - **SHA-256**: \`${ZIP_SHA256}\`
+
+          ### 安装步骤 / Installation
+          1. 下载下方附件 \`VoiceInk-macOS-arm64.zip\` 并解压。
+          2. 将 \`VoiceInk.app\` 拖入 \`/Applications\`（如已有旧版，先退出旧版再替换）。
+          3. 由于本构建未使用付费 Apple Developer ID 公证，首次安装或替换后请在终端执行一次去隔离属性命令：
+             \`\`\`bash
+             xattr -cr /Applications/VoiceInk.app
+             open /Applications/VoiceInk.app
+             \`\`\`
+          4. 如果此版本使用稳定的仓库自签证书签名，只需在「系统设置 → 隐私与安全性 → 辅助功能」中重新授权一次，后续同证书编译更新即可保留权限。
+          EOF
+
+          if [ "${RELEASE_TAG}" = "latest" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${GITHUB_SHA}"
+            git push -f origin latest
+          fi
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              dist/VoiceInk-macOS-arm64.zip \
+              dist/VoiceInk-macOS-arm64.zip.sha256 \
+              --clobber
+            gh release edit "${RELEASE_TAG}" \
+              --title "${RELEASE_TITLE}" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --latest
+          else
+            gh release create "${RELEASE_TAG}" \
+              dist/VoiceInk-macOS-arm64.zip \
+              dist/VoiceInk-macOS-arm64.zip.sha256 \
+              --title "${RELEASE_TITLE}" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --latest
+          fi
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP}/voiceink-signing.keychain-db" ]; then
+            security delete-keychain "${RUNNER_TEMP}/voiceink-signing.keychain-db" || true
+          fi
+          rm -f "${RUNNER_TEMP}/signing.p12" "${RUNNER_TEMP}/signing.crt"
