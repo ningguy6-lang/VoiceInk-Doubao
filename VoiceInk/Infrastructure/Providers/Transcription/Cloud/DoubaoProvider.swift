@@ -30,6 +30,19 @@ struct DoubaoProvider: CloudProvider {
     private static let queryURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query")!
     private static let flashURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash")!
 
+    // Dedicated long-lived ephemeral session so consecutive Doubao requests reuse HTTP/2 connections
+    // and TLS 1.3 session tickets without persisting cookies or response caches to disk.
+    private static let sharedSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        config.httpMaximumConnectionsPerHost = 2
+        return URLSession(configuration: config)
+    }()
+
     private static let supportedLanguageCodes = [
         "zh", "en", "ja", "ko", "yue", "fr", "de", "es", "ru", "pt", "it", "vi", "th", "id", "ar",
     ]
@@ -97,10 +110,10 @@ struct DoubaoProvider: CloudProvider {
 
         let resourceID = resolvedResourceID(for: model)
         let requestID = UUID().uuidString.lowercased()
-        let payloadData = try buildAudioPayload(audioData: audioData, fileName: fileName, language: language)
-
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.finishTasksAndInvalidate() }
+        let audioFormat = resolvedAudioFormat(from: fileName)
+        let audioDurationSeconds = Self.estimateAudioDurationSeconds(audioData: audioData, format: audioFormat)
+        let payloadData = try buildAudioPayload(audioData: audioData, audioFormat: audioFormat, language: language)
+        let session = Self.sharedSession
 
         if resourceID == Self.flashASRResourceID {
             return try await transcribeFlash(
@@ -115,6 +128,7 @@ struct DoubaoProvider: CloudProvider {
             return try await transcribeAsyncSubmitAndQuery(
                 session: session,
                 payloadData: payloadData,
+                audioDurationSeconds: audioDurationSeconds,
                 apiKey: sanitizedKey,
                 resourceID: resourceID,
                 requestID: requestID,
@@ -140,8 +154,7 @@ struct DoubaoProvider: CloudProvider {
             )
         }
 
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.finishTasksAndInvalidate() }
+        let session = Self.sharedSession
 
         let seedProbe = await probeEndpoint(
             session: session,
@@ -233,6 +246,7 @@ struct DoubaoProvider: CloudProvider {
     private func transcribeAsyncSubmitAndQuery(
         session: URLSession,
         payloadData: Data,
+        audioDurationSeconds: Double,
         apiKey: String,
         resourceID: String,
         requestID: String,
@@ -281,6 +295,7 @@ struct DoubaoProvider: CloudProvider {
 
         let queryBody = Data("{}".utf8)
         let pollStart = Date()
+        var pollAttempt = 0
         var busyRetries = 0
 
         while true {
@@ -292,9 +307,16 @@ struct DoubaoProvider: CloudProvider {
             }
 
             let elapsed = Date().timeIntervalSince(pollStart)
-            let pollInterval: UInt64 = elapsed < 5 ? 500_000_000 : 1_000_000_000
-            try await Task.sleep(nanoseconds: pollInterval)
+            let pollInterval = Self.pollIntervalNanoseconds(
+                forAttempt: pollAttempt,
+                elapsed: elapsed,
+                audioDurationSeconds: audioDurationSeconds
+            )
+            let maxSleepNs = UInt64(min(remaining, 2.0) * 1_000_000_000)
+            try await Task.sleep(nanoseconds: min(pollInterval, maxSleepNs))
             try Task.checkCancellation()
+
+            pollAttempt += 1
 
             let queryRequest = makeRequest(
                 url: Self.queryURL,
@@ -312,8 +334,9 @@ struct DoubaoProvider: CloudProvider {
             let queryMessage = headerValue("X-Api-Message", from: queryResponse)
             if queryCode != "20000001" && queryCode != "20000002" {
                 let queryLogID = headerValue("X-Tt-Logid", from: queryResponse)
+                let durationLabel = String(format: "%.1f", audioDurationSeconds)
                 Self.logger.notice(
-                    "Doubao query resource=\(resourceID, privacy: .public) http=\(queryResponse.statusCode, privacy: .public) code=\(queryCode ?? "none", privacy: .public) msg=\(queryMessage ?? "none", privacy: .public) logid=\(queryLogID ?? "none", privacy: .public)"
+                    "Doubao query resource=\(resourceID, privacy: .public) http=\(queryResponse.statusCode, privacy: .public) code=\(queryCode ?? "none", privacy: .public) msg=\(queryMessage ?? "none", privacy: .public) audioSec=\(durationLabel, privacy: .public) polls=\(pollAttempt, privacy: .public) logid=\(queryLogID ?? "none", privacy: .public)"
                 )
             }
 
@@ -365,10 +388,10 @@ struct DoubaoProvider: CloudProvider {
         return Self.seedASRResourceID
     }
 
-    private func buildAudioPayload(audioData: Data, fileName: String, language: String?) throws -> Data {
+    private func buildAudioPayload(audioData: Data, audioFormat: String, language: String?) throws -> Data {
         var audioObject: [String: Any] = [
             "data": audioData.base64EncodedString(),
-            "format": resolvedAudioFormat(from: fileName),
+            "format": audioFormat,
         ]
 
         if let mappedLanguage = mappedLanguageCode(from: language) {
@@ -444,12 +467,127 @@ struct DoubaoProvider: CloudProvider {
         return request
     }
 
-    private func performRequest(session: URLSession, request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw CloudTranscriptionError.networkError(URLError(.badServerResponse))
+    /// Estimates audio duration in seconds from RIFF/WAVE headers, falling back to byte-rate heuristics.
+    static func estimateAudioDurationSeconds(audioData: Data, format: String) -> Double {
+        if format == "wav", let wavDuration = parseWAVDurationSeconds(from: audioData) {
+            return wavDuration
         }
-        return (data, httpResponse)
+        let estimatedBytesPerSecond: Double = (format == "wav" || format == "raw") ? 32_000.0 : 16_000.0
+        return Double(audioData.count) / estimatedBytesPerSecond
+    }
+
+    private static func parseWAVDurationSeconds(from data: Data) -> Double? {
+        data.withUnsafeBytes { rawBuffer in
+            let count = rawBuffer.count
+            guard count >= 44 else { return nil }
+            guard rawBuffer[0] == 0x52, rawBuffer[1] == 0x49, rawBuffer[2] == 0x46, rawBuffer[3] == 0x46, // "RIFF"
+                  rawBuffer[8] == 0x57, rawBuffer[9] == 0x41, rawBuffer[10] == 0x56, rawBuffer[11] == 0x45 // "WAVE"
+            else {
+                return nil
+            }
+
+            func readUInt32LE(at offset: Int) -> UInt32 {
+                UInt32(rawBuffer[offset])
+                    | (UInt32(rawBuffer[offset + 1]) << 8)
+                    | (UInt32(rawBuffer[offset + 2]) << 16)
+                    | (UInt32(rawBuffer[offset + 3]) << 24)
+            }
+
+            var offset = 12
+            var byteRate: UInt32 = 0
+            var dataSize = 0
+            var foundDataChunk = false
+
+            while offset + 8 <= count {
+                let id0 = rawBuffer[offset]
+                let id1 = rawBuffer[offset + 1]
+                let id2 = rawBuffer[offset + 2]
+                let id3 = rawBuffer[offset + 3]
+                let chunkSize = Int(readUInt32LE(at: offset + 4))
+                let payloadStart = offset + 8
+
+                guard chunkSize >= 0 else { break }
+
+                // "fmt " chunk: byteRate lives at offset +8..+11
+                if id0 == 0x66, id1 == 0x6D, id2 == 0x74, id3 == 0x20,
+                   chunkSize >= 16, payloadStart + 12 <= count
+                {
+                    byteRate = readUInt32LE(at: payloadStart + 8)
+                }
+                // "data" chunk
+                else if id0 == 0x64, id1 == 0x61, id2 == 0x74, id3 == 0x61 {
+                    let available = max(0, count - payloadStart)
+                    dataSize = (chunkSize > 0 && chunkSize <= available) ? chunkSize : available
+                    foundDataChunk = true
+                }
+
+                if byteRate > 0 && foundDataChunk {
+                    return Double(dataSize) / Double(byteRate)
+                }
+
+                let paddedSize = chunkSize + (chunkSize & 1)
+                let nextOffset = payloadStart + paddedSize
+                guard nextOffset > offset, nextOffset <= count else { break }
+                offset = nextOffset
+            }
+
+            return nil
+        }
+    }
+
+    /// Computes the next Seed ASR 2.0 poll sleep duration (in nanoseconds) based on audio duration and attempt count.
+    /// Grounded in measured Doubao Seed ASR 2.0 completion times:
+    /// - 3-8s audio typically finishes in ~300-600ms (with a minority finishing at ~600-900ms)
+    /// - 9-16s audio consistently finishes in ~600-1100ms
+    /// - 18s+ audio finishes in ~1.2s+
+    static func pollIntervalNanoseconds(
+        forAttempt attempt: Int,
+        elapsed: TimeInterval,
+        audioDurationSeconds: Double
+    ) -> UInt64 {
+        if attempt == 0 {
+            let clampedDuration = max(0, audioDurationSeconds)
+            let initialSeconds = min(max(0.20 + 0.035 * clampedDuration, 0.20), 1.20)
+            return UInt64(initialSeconds * 1_000_000_000)
+        }
+
+        if audioDurationSeconds <= 15 {
+            switch attempt {
+            case 1: return 80_000_000
+            case 2: return 150_000_000
+            case 3: return 250_000_000
+            case 4: return 400_000_000
+            default: return elapsed < 5 ? 500_000_000 : 1_000_000_000
+            }
+        } else if audioDurationSeconds <= 60 {
+            switch attempt {
+            case 1: return 200_000_000
+            case 2: return 300_000_000
+            default: return elapsed < 5 ? 500_000_000 : 1_000_000_000
+            }
+        } else {
+            if attempt == 1 {
+                return 500_000_000
+            }
+            return elapsed < 15 ? 1_000_000_000 : 1_500_000_000
+        }
+    }
+
+    private func performRequest(session: URLSession, request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        for attempt in 0..<2 {
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let httpResponse = response as? HTTPURLResponse else {
+                    throw CloudTranscriptionError.networkError(URLError(.badServerResponse))
+                }
+                return (data, httpResponse)
+            } catch let error as URLError where attempt == 0 && error.code == .networkConnectionLost {
+                try Task.checkCancellation()
+                Self.logger.notice("Doubao connection lost on pooled socket; retrying on fresh connection")
+                continue
+            }
+        }
+        throw CloudTranscriptionError.networkError(URLError(.networkConnectionLost))
     }
 
     private func parseTranscript(from data: Data) throws -> String {
