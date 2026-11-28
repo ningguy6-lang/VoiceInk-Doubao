@@ -58,6 +58,9 @@ enum AppDefaults {
             "RecorderType": "mini",
             RecorderDisplaySettingsKeys.showLiveTranscript: true,
             CloudTranscriptionSettings.timeoutKey: CloudTranscriptionSettings.defaultTimeout,
+            DoubaoProvider.enableITNKey: true,
+            DoubaoProvider.enablePuncKey: true,
+            DoubaoProvider.enableDDCKey: true,
 
             // Cleanup
             CleanupSettingsKeys.isTranscriptionCleanupEnabled: false,

@@ -17,6 +17,9 @@ struct ProviderDetailPanel: View {
     @State private var verificationSucceeded = false
     @State private var isShowingRemoveAPIKeyConfirmation = false
     @State private var activeDescriptorID = ""
+    @AppStorage(DoubaoProvider.enableITNKey) private var doubaoEnableITN = true
+    @AppStorage(DoubaoProvider.enablePuncKey) private var doubaoEnablePunc = true
+    @AppStorage(DoubaoProvider.enableDDCKey) private var doubaoEnableDDC = true
 
     private var isConfigured: Bool {
         APIKeyManager.shared.hasAPIKey(forProvider: descriptor.providerKey)
@@ -33,6 +36,10 @@ struct ProviderDetailPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     apiKeySection
+
+                    if descriptor.cloudProvider?.modelProvider == .doubao {
+                        doubaoOptionsSection
+                    }
 
                     if descriptor.hasTranscription {
                         transcriptionModelsSection
@@ -276,6 +283,63 @@ struct ProviderDetailPanel: View {
                 RoundedRectangle(cornerRadius: 7)
                     .stroke(AppTheme.Border.control.opacity(0.45), lineWidth: 1)
             )
+    }
+
+    private var doubaoOptionsSection: some View {
+        ProviderConfigurationGroup(title: "识别选项") {
+            VStack(spacing: 0) {
+                doubaoOptionRow(
+                    title: "文本规范化（enable_itn）",
+                    subtitle: "将口语数字、时间、日期等转为标准格式",
+                    isOn: $doubaoEnableITN
+                )
+
+                Divider()
+
+                doubaoOptionRow(
+                    title: "自动标点（enable_punc）",
+                    subtitle: "自动添加中英文标点符号",
+                    isOn: $doubaoEnablePunc
+                )
+
+                Divider()
+
+                doubaoOptionRow(
+                    title: "语义顺滑（enable_ddc）",
+                    subtitle: "自动过滤“呃、嗯”等口头禅与口吃重复",
+                    isOn: $doubaoEnableDDC
+                )
+            }
+            .padding(.horizontal, 12)
+            .background(ProviderSurface(cornerRadius: 8))
+        }
+    }
+
+    private func doubaoOptionRow(
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.primary)
+
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 12)
+
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+        .padding(.vertical, 9)
     }
 
     private var transcriptionModelsSection: some View {

@@ -22,6 +22,7 @@
 1. **原生接入豆包语音识别（Doubao ASR）**
    - 新增 [DoubaoProvider.swift](VoiceInk/Infrastructure/Providers/Transcription/Cloud/DoubaoProvider.swift)，支持火山引擎大模型录音文件识别 **Doubao Seed ASR 2.0**（`volc.seedasr.auc`，Base64 提交 + 轮询查询）与 **Doubao BigASR Flash**（`volc.bigasr.auc_turbo`）。
    - 支持纯 `X-Api-Key` 鉴权、自动清洗前后空白/不可见字符/引号及误贴前缀，正确识别 `45000092` 鉴权通过响应并拦截 `45000000`/`45000010`/`45000030` 鉴权错误。
+   - 在 Doubao 供应商详情面板提供可随时开关的 **识别选项**（均默认开启）：文本规范化（`enable_itn`）、自动标点（`enable_punc`）、语义顺滑（`enable_ddc`，自动去除“呃、嗯”等口头禅与口吃重复）。
    - **不含任何内置或硬编码 API Key**，所有密钥均由用户在界面中自行填写。
 2. **原生接入 DeepSeek 云端润色（动态拉取模型）**
    - 在云端 AI 润色供应商中新增 **DeepSeek**，接口自动调用 `GET https://api.deepseek.com/models` 从云端动态获取可用模型列表（不写死模型名称），聊天补全走 `https://api.deepseek.com/v1/chat/completions`。
@@ -64,7 +65,7 @@ open ~/Downloads/VoiceInk.app
 3. 在 **Modes（模式）** 中选择 **Doubao Seed ASR 2.0**，并在 **设置 → 快捷键** 中配置你的录音快捷键。
 4. 如需使用 **DeepSeek** 云端润色，同样在 **AI Models → Cloud → DeepSeek** 填入 DeepSeek API Key，验证通过后会自动拉取云端模型列表。
 
-> **关于本地临时签名权限的说明**：无 Apple Developer 证书时，`make local` 会使用临时签名（ad-hoc）。每次重新编译后若快捷键无法唤起，请先执行 `tccutil reset Accessibility com.prakashjoshipax.VoiceInk` 清理旧签名残留，再到 **系统设置 → 隐私与安全性 → 辅助功能** 重新勾选 `VoiceInk.app`。
+> **关于本地签名与辅助功能权限的说明**：无 Apple Developer 证书时，`make local` 默认会退回临时签名（ad-hoc），每次重新编译都会改变二进制哈希，需重新勾选辅助功能权限。**推荐在 macOS「钥匙串访问」里创建一个名为 `VoiceInk Local Signing` 的本地自签名“代码签名”证书**（详见 [BUILDING.md](BUILDING.md)），`make local` 会自动优先使用它签名，此后无论重编多少次都不需要再重新授权辅助功能。
 
 ## License
 

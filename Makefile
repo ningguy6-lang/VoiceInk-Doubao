@@ -60,6 +60,18 @@ local: check setup
 		SIGNING_IDENTITY_COUNT=$$(printf '%s\n' "$$SIGNING_IDENTITIES" | awk 'NF { count++ } END { print count + 0 }'); \
 		if [ "$$SIGNING_IDENTITY_COUNT" -eq 1 ]; then \
 			SIGNING_IDENTITY=$$(printf '%s\n' "$$SIGNING_IDENTITIES" | awk 'NF { print; exit }'); \
+		elif [ "$$SIGNING_IDENTITY_COUNT" -eq 0 ]; then \
+			SELF_SIGNED_IDENTITIES=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/"VoiceInk Local Signing"/ { print $$2 }'); \
+			SELF_SIGNED_COUNT=$$(printf '%s\n' "$$SELF_SIGNED_IDENTITIES" | awk 'NF { count++ } END { print count + 0 }'); \
+			if [ "$$SELF_SIGNED_COUNT" -ge 1 ]; then \
+				SIGNING_IDENTITY=$$(printf '%s\n' "$$SELF_SIGNED_IDENTITIES" | awk 'NF { print; exit }'); \
+			else \
+				ALL_IDENTITIES=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/^[[:space:]]*[0-9]+\)/ { print $$2 }'); \
+				ALL_COUNT=$$(printf '%s\n' "$$ALL_IDENTITIES" | awk 'NF { count++ } END { print count + 0 }'); \
+				if [ "$$ALL_COUNT" -eq 1 ]; then \
+					SIGNING_IDENTITY=$$(printf '%s\n' "$$ALL_IDENTITIES" | awk 'NF { print; exit }'); \
+				fi; \
+			fi; \
 		elif [ "$$SIGNING_IDENTITY_COUNT" -gt 1 ]; then \
 			echo "Multiple Apple Development identities found; set LOCAL_CODESIGN_IDENTITY to choose one; using ad-hoc signing"; \
 		fi; \

@@ -10,6 +10,22 @@ struct DoubaoProvider: CloudProvider {
     static let seedASRResourceID = "volc.seedasr.auc"
     static let flashASRResourceID = "volc.bigasr.auc_turbo"
 
+    static let enableITNKey = "DoubaoEnableITN"
+    static let enablePuncKey = "DoubaoEnablePunc"
+    static let enableDDCKey = "DoubaoEnableDDC"
+
+    static var isITNEnabled: Bool {
+        UserDefaults.standard.object(forKey: enableITNKey) as? Bool ?? true
+    }
+
+    static var isPuncEnabled: Bool {
+        UserDefaults.standard.object(forKey: enablePuncKey) as? Bool ?? true
+    }
+
+    static var isDDCEnabled: Bool {
+        UserDefaults.standard.object(forKey: enableDDCKey) as? Bool ?? true
+    }
+
     private static let submitURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit")!
     private static let queryURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query")!
     private static let flashURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash")!
@@ -366,9 +382,9 @@ struct DoubaoProvider: CloudProvider {
             "audio": audioObject,
             "request": [
                 "model_name": "bigmodel",
-                "enable_itn": true,
-                "enable_punc": true,
-                "enable_ddc": false,
+                "enable_itn": Self.isITNEnabled,
+                "enable_punc": Self.isPuncEnabled,
+                "enable_ddc": Self.isDDCEnabled,
                 "show_utterances": false,
             ],
         ]

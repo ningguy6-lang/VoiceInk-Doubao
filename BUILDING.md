@@ -20,7 +20,21 @@ open ~/Downloads/VoiceInk.app
 
 `make local` prepares `whisper.xcframework` in `~/VoiceInk-Dependencies`, builds Release in `.local-build`, and copies `VoiceInk.app` to `~/Downloads`.
 
-It uses `LocalBuild.xcconfig`, `VoiceInk.local.entitlements`, and the `LOCAL_BUILD` Swift flag. Without an override, it uses the single available Apple Development identity or falls back to ad-hoc signing (`-`) when none or multiple identities are found.
+It uses `LocalBuild.xcconfig`, `VoiceInk.local.entitlements`, and the `LOCAL_BUILD` Swift flag. Without an override, it automatically prefers:
+1. A single `Apple Development` signing identity;
+2. A local self-signed Code Signing certificate named `VoiceInk Local Signing` (or a single valid code signing identity);
+3. Ad-hoc signing (`-`) as a fallback.
+
+### Avoid Re-granting Accessibility Permissions on Every Rebuild (Recommended)
+
+Ad-hoc signing (`-`) binds macOS TCC permissions (Accessibility / Input Monitoring) to the exact binary `cdhash`, which changes on every rebuild. Creating a **local self-signed Code Signing certificate** once binds TCC to the stable certificate fingerprint instead:
+
+1. Open **Keychain Access** (`钥匙串访问`) → menu bar **Keychain Access → Certificate Assistant → Create a Certificate...**
+2. Name: `VoiceInk Local Signing`
+3. Identity Type: **Self Signed Root**
+4. Certificate Type: **Code Signing** → Click **Create**
+5. Double-click `VoiceInk Local Signing` in the `login` keychain → expand **Trust** → set **Code Signing** to **Always Trust**.
+6. Rebuild with `make local` (it automatically detects `VoiceInk Local Signing`). After granting Accessibility **one final time**, all future rebuilds keep permissions automatically.
 
 Choose an identity explicitly:
 
