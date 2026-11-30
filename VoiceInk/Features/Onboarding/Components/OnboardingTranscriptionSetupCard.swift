@@ -406,10 +406,15 @@ struct OnboardingTranscriptionSetupCard: View {
                 verificationSucceeded = result.isValid
 
                 if result.isValid {
-                    let keyToSave =
-                        selectedProvider.modelProvider == .doubao
-                        ? DoubaoProvider.sanitizeAPIKey(key)
-                        : key
+                    let keyToSave: String
+                    switch selectedProvider.modelProvider {
+                    case .doubao:
+                        keyToSave = DoubaoProvider.sanitizeAPIKey(key)
+                    case .deepSeek:
+                        keyToSave = DeepSeekProvider.sanitizeAPIKey(key)
+                    default:
+                        keyToSave = key
+                    }
                     guard APIKeyManager.shared.saveAPIKey(keyToSave, forProvider: providerKey) else {
                         verificationSucceeded = false
                         verificationMessage = String(

@@ -61,6 +61,8 @@ enum AppDefaults {
             DoubaoProvider.enableITNKey: true,
             DoubaoProvider.enablePuncKey: true,
             DoubaoProvider.enableDDCKey: true,
+            DoubaoProvider.enableNonstreamKey: true,
+            DoubaoProvider.streamingResourceIDKey: DoubaoProvider.seedASRStreamingDurationResourceID,
 
             // Cleanup
             CleanupSettingsKeys.isTranscriptionCleanupEnabled: false,

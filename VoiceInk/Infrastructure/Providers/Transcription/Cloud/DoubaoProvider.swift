@@ -9,10 +9,15 @@ struct DoubaoProvider: CloudProvider {
     private static let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "DoubaoProvider")
     static let seedASRResourceID = "volc.seedasr.auc"
     static let flashASRResourceID = "volc.bigasr.auc_turbo"
+    static let seedASRStreamingDurationResourceID = "volc.seedasr.sauc.duration"
+    static let seedASRStreamingConcurrentResourceID = "volc.seedasr.sauc.concurrent"
+    static let bigASRStreamingDurationResourceID = "volc.bigasr.sauc.duration"
 
     static let enableITNKey = "DoubaoEnableITN"
     static let enablePuncKey = "DoubaoEnablePunc"
     static let enableDDCKey = "DoubaoEnableDDC"
+    static let enableNonstreamKey = "DoubaoEnableNonstream"
+    static let streamingResourceIDKey = "DoubaoStreamingResourceID"
 
     static var isITNEnabled: Bool {
         UserDefaults.standard.object(forKey: enableITNKey) as? Bool ?? true
@@ -26,13 +31,26 @@ struct DoubaoProvider: CloudProvider {
         UserDefaults.standard.object(forKey: enableDDCKey) as? Bool ?? true
     }
 
+    static var isNonstreamRescoringEnabled: Bool {
+        UserDefaults.standard.object(forKey: enableNonstreamKey) as? Bool ?? true
+    }
+
+    static var streamingResourceID: String {
+        let stored = UserDefaults.standard.string(forKey: streamingResourceIDKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let stored, !stored.isEmpty else {
+            return seedASRStreamingDurationResourceID
+        }
+        return stored
+    }
+
     private static let submitURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit")!
     private static let queryURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query")!
     private static let flashURL = URL(string: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash")!
 
     // Dedicated long-lived ephemeral session so consecutive Doubao requests reuse HTTP/2 connections
     // and TLS 1.3 session tickets without persisting cookies or response caches to disk.
-    private static let sharedSession: URLSession = {
+    static let sharedSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -75,10 +93,10 @@ struct DoubaoProvider: CloudProvider {
             CloudModel(
                 name: Self.seedASRResourceID,
                 displayName: "Doubao Seed ASR 2.0",
-                description: "ByteDance Doubao Seed ASR 2.0 file transcription (Base64 submit + query).",
+                description: "ByteDance Doubao Seed ASR 2.0 (real-time WebSocket streaming + async file fallback).",
                 provider: .doubao,
                 isMultilingual: true,
-                supportsStreaming: false,
+                supportsStreaming: true,
                 supportedLanguages: LanguageDictionary.forCodes(Self.supportedLanguageCodes, includesAutoDetect: true)
             ),
             CloudModel(
@@ -139,7 +157,7 @@ struct DoubaoProvider: CloudProvider {
 
     @MainActor
     func makeStreamingProvider(vocabulary: RecordingVocabulary) -> (any StreamingTranscriptionProvider)? {
-        nil
+        DoubaoStreamingProvider(customVocabulary: vocabulary.terms)
     }
 
     func verifyAPIKey(_ key: String) async -> (isValid: Bool, errorMessage: String?) {
@@ -179,6 +197,17 @@ struct DoubaoProvider: CloudProvider {
             )
             if flashProbe.isValid {
                 return (true, nil)
+            }
+
+            // If the account only enabled Streaming SAUC, verify against the WebSocket handshake too.
+            if !flashProbe.isNetworkError {
+                let streamingProbe = await DoubaoStreamingProvider.probeStreamingAuth(
+                    apiKey: sanitizedKey,
+                    resourceID: Self.streamingResourceID
+                )
+                if streamingProbe.isValid {
+                    return (true, nil)
+                }
             }
         }
 
@@ -698,7 +727,7 @@ struct DoubaoProvider: CloudProvider {
         return cleaned
     }
 
-    private static func isValidHeaderValue(_ value: String) -> Bool {
+    static func isValidHeaderValue(_ value: String) -> Bool {
         !value.isEmpty && value.unicodeScalars.allSatisfy { scalar in
             scalar.value >= 0x21 && scalar.value <= 0x7E
         }

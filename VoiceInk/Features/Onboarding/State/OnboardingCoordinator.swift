@@ -253,7 +253,7 @@ final class OnboardingCoordinator: ObservableObject {
 
     var onboardingTranscriptionProviderOptions: [any CloudProvider] {
         let preferredOrder = [
-            "Doubao", "AssemblyAI", "Cartesia", "Deepgram", "ElevenLabs", "Soniox",
+            "Doubao", "DeepSeek", "AssemblyAI", "Cartesia", "Deepgram", "ElevenLabs", "Soniox",
             "Speechmatics", "xAI", "Mistral", "Groq", "Gemini", "Zoom Scribe",
         ]
 

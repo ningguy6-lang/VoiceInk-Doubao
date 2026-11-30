@@ -44,6 +44,7 @@ enum CloudProviderRegistry {
         CartesiaProvider(),
         ZoomScribeProvider(),
         DoubaoProvider(),
+        DeepSeekProvider(),
         OpenRouterProvider(),
     ]
 

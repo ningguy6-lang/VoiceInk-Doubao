@@ -20,6 +20,9 @@ struct ProviderDetailPanel: View {
     @AppStorage(DoubaoProvider.enableITNKey) private var doubaoEnableITN = true
     @AppStorage(DoubaoProvider.enablePuncKey) private var doubaoEnablePunc = true
     @AppStorage(DoubaoProvider.enableDDCKey) private var doubaoEnableDDC = true
+    @AppStorage(DoubaoProvider.enableNonstreamKey) private var doubaoEnableNonstream = true
+    @AppStorage(DoubaoProvider.streamingResourceIDKey) private var doubaoStreamingResourceID =
+        DoubaoProvider.seedASRStreamingDurationResourceID
 
     private var isConfigured: Bool {
         APIKeyManager.shared.hasAPIKey(forProvider: descriptor.providerKey)
@@ -309,6 +312,42 @@ struct ProviderDetailPanel: View {
                     subtitle: "自动过滤“呃、嗯”等口头禅与口吃重复",
                     isOn: $doubaoEnableDDC
                 )
+
+                Divider()
+
+                doubaoOptionRow(
+                    title: "流式二遍复核（enable_nonstream）",
+                    subtitle: "实时流式出字并结合非流式复核提升最终准确率",
+                    isOn: $doubaoEnableNonstream
+                )
+
+                Divider()
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("流式资源 ID")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.primary)
+
+                        Text("对应火山引擎控制台已开通的流式识别服务版本")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    Picker("", selection: $doubaoStreamingResourceID) {
+                        Text("Seed 2.0 小时版").tag(DoubaoProvider.seedASRStreamingDurationResourceID)
+                        Text("Seed 2.0 并发版").tag(DoubaoProvider.seedASRStreamingConcurrentResourceID)
+                        Text("BigASR 1.0 小时版").tag(DoubaoProvider.bigASRStreamingDurationResourceID)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .frame(maxWidth: 160)
+                }
+                .padding(.vertical, 9)
             }
             .padding(.horizontal, 12)
             .background(ProviderSurface(cornerRadius: 8))
@@ -602,14 +641,22 @@ struct ProviderDetailPanel: View {
                 verificationSucceeded = result.isValid
 
                 if result.isValid {
-                    let keyToSave =
-                        descriptor.cloudProvider?.modelProvider == .doubao
-                        ? DoubaoProvider.sanitizeAPIKey(trimmedKey)
-                        : trimmedKey
+                    let keyToSave: String
+                    switch descriptor.cloudProvider?.modelProvider {
+                    case .doubao:
+                        keyToSave = DoubaoProvider.sanitizeAPIKey(trimmedKey)
+                    case .deepSeek:
+                        keyToSave = DeepSeekProvider.sanitizeAPIKey(trimmedKey)
+                    default:
+                        keyToSave = trimmedKey
+                    }
                     APIKeyManager.shared.saveAPIKey(keyToSave, forProvider: descriptor.providerKey)
                     if let provider = descriptor.aiProvider, aiService.selectedProvider == provider {
-                        aiService.apiKey = trimmedKey
+                        aiService.apiKey = keyToSave
                         aiService.isAPIKeyValid = true
+                    }
+                    if descriptor.aiProvider == .deepSeek {
+                        refreshDeepSeekModels()
                     }
                     apiKey = ""
                     verificationMessage = "验证通过并已保存（\(elapsedMs) ms）"
