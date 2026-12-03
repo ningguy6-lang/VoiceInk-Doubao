@@ -33,9 +33,12 @@ struct StarterModeTemplate: Identifiable {
             labels.append("No AI")
         }
 
-        if outputMode == .respond {
+        switch outputMode {
+        case .respond:
             labels.append("Respond")
-        } else {
+        case .voiceCommand:
+            labels.append("Command")
+        case .paste, .customCommand:
             labels.append("Paste")
         }
 

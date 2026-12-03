@@ -42,6 +42,11 @@ final class TranscriptionDelivery {
             return
         }
 
+        if request.output.outputMode == .voiceCommand {
+            await deliverVoiceCommand(request, actions: actions)
+            return
+        }
+
         if request.output.outputMode == .customCommand {
             await deliverCustomCommand(request, actions: actions)
             return
@@ -80,6 +85,36 @@ final class TranscriptionDelivery {
         } else {
             await actions.failResponse("No response was generated.")
         }
+    }
+
+    private func deliverVoiceCommand(_ item: Request, actions: Actions) async {
+        actions.setState(.idle)
+        SoundManager.shared.playStopSound()
+        await actions.dismiss()
+
+        if let responseError = item.responseError {
+            logger.error("Voice command skipped because AI generation failed: \(responseError, privacy: .public)")
+            return
+        }
+
+        guard let enhancedText = item.transcription.enhancedText?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !enhancedText.isEmpty
+        else {
+            NotificationManager.shared.showNotification(
+                title: "语音指令模式需要开启并配置 AI 后处理模型，未执行任何命令。",
+                type: .warning
+            )
+            return
+        }
+
+        let proposal = VoiceCommandParser.parse(
+            rawOutput: enhancedText,
+            spokenTranscript: item.transcription.text
+        )
+        logger.notice(
+            "Presenting voice command confirmation shell=\(proposal.shell.rawValue, privacy: .public) risk=\(proposal.effectiveAssessment.level.rawValue, privacy: .public) chars=\(proposal.command.count, privacy: .public)"
+        )
+        VoiceCommandConfirmationController.shared.present(proposal: proposal)
     }
 
     private func deliverCustomCommand(_ item: Request, actions: Actions) async {

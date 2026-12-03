@@ -152,7 +152,7 @@ struct ModeConfigDraft {
     }
 
     mutating func applyOutputRules(canRespond: Bool) {
-        if outputMode == .respond && !canRespond {
+        if (outputMode == .respond || outputMode == .voiceCommand) && !canRespond {
             outputMode = .paste
         }
 
@@ -160,14 +160,14 @@ struct ModeConfigDraft {
             autoSendKey = .none
         }
 
-        if outputMode == .respond {
+        if outputMode == .respond || outputMode == .voiceCommand {
             isDefault = false
         }
     }
 
     func makeConfig(mode: ConfigurationMode) -> ModeConfig {
         let savedAutoSendKey: FinishAndSendKey = outputMode == .paste ? autoSendKey : .none
-        let savedIsDefault = outputMode == .respond ? false : isDefault
+        let savedIsDefault = (outputMode == .respond || outputMode == .voiceCommand) ? false : isDefault
         let savedCustomCommand = makeCustomCommand()
 
         switch mode {

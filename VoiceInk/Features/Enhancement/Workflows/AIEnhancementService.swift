@@ -74,6 +74,24 @@ class AIEnhancementService: ObservableObject {
         return aiService
     }
 
+    @discardableResult
+    func ensureVoiceCommandPrompt() -> CustomPrompt {
+        if let existing = customPrompts.first(where: { $0.id == PromptTemplates.voiceCommandPromptId }) {
+            return existing
+        }
+        let template =
+            PromptTemplates.all.first(where: { $0.id == PromptTemplates.voiceCommandPromptId })?
+            .toCustomPrompt(id: PromptTemplates.voiceCommandPromptId)
+            ?? CustomPrompt(
+                id: PromptTemplates.voiceCommandPromptId,
+                title: "Voice Command",
+                promptText: "",
+                useSystemInstructions: false
+            )
+        customPrompts.append(template)
+        return template
+    }
+
     func isConfigured(for configuration: EnhancementRuntimeConfiguration) -> Bool {
         guard let provider = configuration.provider else { return false }
 

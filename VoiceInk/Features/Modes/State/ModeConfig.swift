@@ -4,12 +4,14 @@ import os
 enum ModeOutputMode: String, Codable, CaseIterable {
     case paste
     case respond
+    case voiceCommand
     case customCommand
 
     var displayName: String {
         switch self {
         case .paste: return String(localized: "Paste")
         case .respond: return String(localized: "Respond")
+        case .voiceCommand: return "语音指令（确认后执行）"
         case .customCommand: return String(localized: "Custom Command")
         }
     }
@@ -18,12 +20,13 @@ enum ModeOutputMode: String, Codable, CaseIterable {
         switch self {
         case .paste: return "doc.on.clipboard"
         case .respond: return "text.bubble"
+        case .voiceCommand: return "terminal.fill"
         case .customCommand: return "terminal"
         }
     }
 
     static func choices(canRespond: Bool) -> [ModeOutputMode] {
-        canRespond ? [.paste, .respond, .customCommand] : [.paste, .customCommand]
+        canRespond ? [.paste, .respond, .voiceCommand, .customCommand] : [.paste, .customCommand]
     }
 }
 

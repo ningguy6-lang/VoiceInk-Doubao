@@ -11,6 +11,7 @@ struct ModeConfigFormView: View {
     let onDelete: () -> ModeRemovalResult
     let openPromptEditor: (PromptEditorView.Mode) -> Void
 
+    @EnvironmentObject private var enhancementService: AIEnhancementService
     @EnvironmentObject private var aiService: AIService
     @EnvironmentObject private var modeWarmupStore: ModeFormWarmupStore
     @FocusState private var isNameFieldFocused: Bool
@@ -664,17 +665,24 @@ struct ModeConfigFormView: View {
                         .tag(outputMode)
                 }
             }
-            .onChange(of: draft.outputMode) { _, _ in
+            .onChange(of: draft.outputMode) { _, newValue in
+                if newValue == .voiceCommand {
+                    ensureAndSelectVoiceCommandPrompt(force: false)
+                }
                 applyOutputRules()
             }
 
-            if draft.outputMode != .respond {
+            if draft.outputMode != .respond && draft.outputMode != .voiceCommand {
                 Toggle(isOn: $draft.isDefault) {
                     HStack(spacing: 6) {
                         Text("Set as default")
                         InfoTip("Default mode is used when no specific app or website matches are found.")
                     }
                 }
+            }
+
+            if draft.outputMode == .voiceCommand {
+                voiceCommandGuidanceRow
             }
 
             if draft.outputMode == .paste {
@@ -696,6 +704,35 @@ struct ModeConfigFormView: View {
                 customCommandControls
             }
         }
+    }
+
+    private var voiceCommandGuidanceRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("AI 会将你的口语转成 macOS Shell / AppleScript 命令，弹出确认窗口供你核对或微调，点击确认后才在本机执行，不会在未确认前自动运行。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if draft.selectedPromptId != PromptTemplates.voiceCommandPromptId {
+                Button("切换为内置「Voice Command」指令提示词") {
+                    ensureAndSelectVoiceCommandPrompt(force: true)
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func ensureAndSelectVoiceCommandPrompt(force: Bool) {
+        let shouldReplace =
+            force
+            || draft.selectedPromptId == nil
+            || draft.selectedPromptId == PromptTemplates.defaultPromptId
+        guard shouldReplace else { return }
+
+        let prompt = enhancementService.ensureVoiceCommandPrompt()
+        modeWarmupStore.refreshSnapshot()
+        draft.selectedPromptId = prompt.id
     }
 
     private var customCommandControls: some View {

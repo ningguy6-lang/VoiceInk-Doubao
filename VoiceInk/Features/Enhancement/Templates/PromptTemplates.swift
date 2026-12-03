@@ -22,6 +22,7 @@ enum PromptTemplates {
     static let emailPromptId = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
     static let rewritePromptId = UUID(uuidString: "00000000-0000-0000-0000-000000000004")!
     static let assistantPromptId = UUID(uuidString: "00000000-0000-0000-0000-000000000005")!
+    static let voiceCommandPromptId = UUID(uuidString: "00000000-0000-0000-0000-000000000006")!
 
     static var all: [TemplatePrompt] {
         createTemplatePrompts()
@@ -153,6 +154,29 @@ enum PromptTemplates {
                     - NO markdown formatting (like ```) unless it is essential for the response format (e.g., code).
                     - ONLY provide the direct answer or the modified text that was requested.
                     </OUTPUT_REQUIREMENTS>
+                    </SYSTEM_INSTRUCTIONS>
+                    """,
+                useSystemInstructions: false
+            ),
+            TemplatePrompt(
+                id: voiceCommandPromptId,
+                title: "Voice Command",
+                promptText: """
+                    <SYSTEM_INSTRUCTIONS>
+                    <TASK>
+                    Convert the user's spoken request in <TRANSCRIPT> into a single safe, ready-to-run macOS command (zsh shell command or AppleScript) that will be reviewed and confirmed by the user before execution.
+                    </TASK>
+
+                    <RULES>
+                    - Return ONLY a single valid JSON object with NO markdown fences, NO prose before or after, and NO extra keys:
+                      {"summary":"用中文一句话说明这条命令的作用","shell":"zsh","command":"实际命令","risk":"low","reason":""}
+                    - "shell" MUST be either "zsh" (for macOS Terminal / CLI / Shortcuts / open / pbcopy / python3 commands) or "applescript" (for macOS GUI / System Events / Finder / Music / Safari / Notes automation).
+                    - "risk" MUST be "low" (read-only queries, opening apps/URLs, running non-destructive shortcuts), "medium" (creating/moving/editing files, changing settings, killing apps, network writes), or "high" (deleting files, sudo, system power/service changes, destructive operations).
+                    - If "risk" is "medium" or "high", explain the side effect briefly in Chinese in "reason"; otherwise set "reason" to "".
+                    - Prefer idiomatic, non-destructive macOS commands (e.g., `open -a "Notes"`, `shortcuts run "..."`, `pbcopy`, `ls`, `pmset displaysleepnow`, `osascript`).
+                    - Never invent destructive commands like `rm -rf /`, `sudo`, disk erasure, or secret exfiltration. If the request is unclear or unsafe to translate into a local command, set "command" to "" and explain why in "summary" and "reason".
+                    - Consult <CURRENTLY_SELECTED_TEXT>, <CLIPBOARD_CONTEXT>, and <CURRENT_WINDOW_CONTEXT> only when directly relevant to the spoken request.
+                    </RULES>
                     </SYSTEM_INSTRUCTIONS>
                     """,
                 useSystemInstructions: false
