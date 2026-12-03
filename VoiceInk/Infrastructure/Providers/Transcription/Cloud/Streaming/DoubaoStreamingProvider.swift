@@ -302,7 +302,7 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
     }
 
     func connect(model _: any TranscriptionModel, language _: String?) async throws {
-        guard let rawKey = APIKeyManager.shared.getAPIKey(forProvider: "Doubao") else {
+        guard let rawKey = DoubaoRecognitionRoute.streaming.apiKey() else {
             throw StreamingTranscriptionError.missingAPIKey
         }
         let apiKey = DoubaoProvider.sanitizeAPIKey(rawKey)
@@ -316,13 +316,7 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
         let resourceID = DoubaoProvider.streamingResourceID
         let connectID = UUID().uuidString.lowercased()
 
-        var request = URLRequest(url: Self.streamingURL)
-        request.timeoutInterval = 15
-        request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key")
-        request.setValue(resourceID, forHTTPHeaderField: "X-Api-Resource-Id")
-        request.setValue(connectID, forHTTPHeaderField: "X-Api-Connect-Id")
-
-        let task = DoubaoProvider.sharedSession.webSocketTask(with: request)
+        let task = Self.makeSocket(apiKey: apiKey, resourceID: resourceID, connectID: connectID, timeout: 15)
         stateLock.withLock {
             self.webSocketTask = task
             self.nextSequence = 2
@@ -447,55 +441,43 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
         eventsContinuation?.finish()
     }
 
-    // MARK: - Handshake Probe (for API key verification fallback)
+    private static func makeSocket(
+        apiKey: String, resourceID: String, connectID: String, timeout: TimeInterval
+    ) -> URLSessionWebSocketTask {
+        var request = URLRequest(url: streamingURL)
+        request.timeoutInterval = timeout
+        request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key")
+        request.setValue(resourceID, forHTTPHeaderField: "X-Api-Resource-Id")
+        request.setValue(connectID, forHTTPHeaderField: "X-Api-Request-Id")
+        request.setValue(connectID, forHTTPHeaderField: "X-Api-Connect-Id")
+        return DoubaoProvider.sharedSession.webSocketTask(with: request)
+    }
+
+    // MARK: - API key verification
 
     /// Probes whether the given Doubao API key can establish a streaming session with `resourceID`.
     static func probeStreamingAuth(apiKey: String, resourceID: String) async -> (
         isValid: Bool, isNetworkError: Bool, errorMessage: String?
     ) {
-        var request = URLRequest(url: streamingURL)
-        request.timeoutInterval = 10
-        request.setValue(apiKey, forHTTPHeaderField: "X-Api-Key")
-        request.setValue(resourceID, forHTTPHeaderField: "X-Api-Resource-Id")
-        request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "X-Api-Connect-Id")
-
-        let task = DoubaoProvider.sharedSession.webSocketTask(with: request)
+        let task = makeSocket(
+            apiKey: apiKey, resourceID: resourceID, connectID: UUID().uuidString.lowercased(), timeout: 10
+        )
         task.resume()
         defer { task.cancel(with: .normalClosure, reason: nil) }
 
         do {
-            let payload: [String: Any] = [
-                "user": ["uid": "VoiceInk"],
-                "audio": [
-                    "format": "pcm",
-                    "codec": "raw",
-                    "rate": 16_000,
-                    "bits": 16,
-                    "channel": 1,
-                ],
-                "request": [
-                    "model_name": "bigmodel",
-                    "enable_itn": true,
-                    "enable_punc": true,
-                    "show_utterances": true,
-                    "result_type": "full",
-                ],
-            ]
-            let jsonData = try JSONSerialization.data(withJSONObject: payload)
+            let provider = DoubaoStreamingProvider(customVocabulary: [])
+            let jsonData = try provider.buildFullClientRequestJSON()
             let frame = DoubaoSAUCProtocol.buildFullClientRequest(sequence: 1, jsonPayload: jsonData)
             try await task.send(.data(frame))
 
             let response = try await receiveStaticWithTimeout(task: task, timeoutSeconds: 8)
-            guard case .data(let raw) = response else {
+            guard case .data = response else {
                 return (false, false, "Unexpected non-binary WebSocket response from Doubao")
             }
 
-            switch try DoubaoSAUCProtocol.parseServerFrame(raw) {
-            case .response, .ack:
-                return (true, false, nil)
-            case .error(let code, let message):
-                return (false, false, "code=\(code): \(message)")
-            }
+            try provider.handleServerMessage(response, isStartupHandshake: true)
+            return (true, false, nil)
         } catch {
             let enriched = enrichConnectionError(error, from: task)
             let hasHTTPResponse = (task.response as? HTTPURLResponse) != nil

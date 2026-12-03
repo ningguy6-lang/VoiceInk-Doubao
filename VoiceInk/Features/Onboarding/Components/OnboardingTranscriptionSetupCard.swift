@@ -35,7 +35,7 @@ struct OnboardingTranscriptionSetupCard: View {
 
     private var isSelectedProviderConnected: Bool {
         guard let selectedProvider else { return false }
-        return APIKeyManager.shared.hasAPIKey(forProvider: selectedProvider.providerKey)
+        return selectedProvider.hasConfiguredKey
     }
 
     private var canVerify: Bool {
@@ -392,7 +392,16 @@ struct OnboardingTranscriptionSetupCard: View {
         let providerKey = selectedProvider.providerKey
 
         Task {
-            let result = await selectedProvider.verifyAPIKey(key)
+            let result: (isValid: Bool, errorMessage: String?)
+            let credentialProvider: String
+            if let doubao = selectedProvider as? DoubaoProvider {
+                let check = await doubao.checkAPIKey(key)
+                result = (check.route != nil, check.errorMessage)
+                credentialProvider = check.route?.credentialProvider ?? providerKey
+            } else {
+                result = await selectedProvider.verifyAPIKey(key)
+                credentialProvider = providerKey
+            }
 
             await MainActor.run {
                 isVerifying = false
@@ -415,7 +424,7 @@ struct OnboardingTranscriptionSetupCard: View {
                     default:
                         keyToSave = key
                     }
-                    guard APIKeyManager.shared.saveAPIKey(keyToSave, forProvider: providerKey) else {
+                    guard APIKeyManager.shared.saveAPIKey(keyToSave, forProvider: credentialProvider) else {
                         verificationSucceeded = false
                         verificationMessage = String(
                             localized: "The key worked, but VoiceInk could not save it securely.")

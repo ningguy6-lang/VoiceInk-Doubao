@@ -18,46 +18,34 @@ make local
 open ~/Downloads/VoiceInk.app
 ```
 
-`make local` prepares `whisper.xcframework` in `~/VoiceInk-Dependencies`, builds Release in `.local-build`, and copies `VoiceInk.app` to `~/Downloads`.
+`make local-build` prepares `whisper.xcframework` in `~/VoiceInk-Dependencies`, builds with `LocalBuild.xcconfig` and `VoiceInk.local.entitlements`, and verifies the signature of `.local-build/Build/Products/Release/VoiceInk.app`. `make local` also copies the verified app to `~/Downloads`.
 
-It uses `LocalBuild.xcconfig`, `VoiceInk.local.entitlements`, and the `LOCAL_BUILD` Swift flag. Without an override, it automatically prefers:
-1. A single `Apple Development` signing identity;
-2. A local self-signed Code Signing certificate named `VoiceInk Local Signing` (or a single valid code signing identity);
-3. Ad-hoc signing (`-`) as a fallback.
+### Keep the same signing identity across local updates
 
-### Avoid Re-granting Accessibility Permissions on Every Rebuild (Recommended)
+On the first signed build, the Makefile looks for a single Apple Development identity, then for a certificate named `VoiceInk Local Signing`, then for a single remaining valid identity. It saves the selected certificate fingerprint in `~/Library/Application Support/VoiceInk Signing/LocalSigning.xcconfig` and links it to this checkout. Later builds require the saved certificate and its private key. The build stops if that identity is missing or a different one is requested.
 
-Ad-hoc signing (`-`) binds macOS TCC permissions (Accessibility / Input Monitoring) to the exact binary `cdhash`, which changes on every rebuild. Creating a **local self-signed Code Signing certificate** once binds TCC to the stable certificate fingerprint instead:
+To create a local code-signing identity on a Mac that has none, use Keychain Access:
 
 1. Open **Keychain Access** (`钥匙串访问`) → menu bar **Keychain Access → Certificate Assistant → Create a Certificate...**
 2. Name: `VoiceInk Local Signing`
 3. Identity Type: **Self Signed Root**
 4. Certificate Type: **Code Signing** → Click **Create**
 5. Double-click `VoiceInk Local Signing` in the `login` keychain → expand **Trust** → set **Code Signing** to **Always Trust**.
-6. Rebuild with `make local` (it automatically detects `VoiceInk Local Signing`). After granting Accessibility **one final time**, all future rebuilds keep permissions automatically.
+6. Build with `make local`, install the app, and grant it Accessibility when macOS asks. Using the same app identifier and signing identity lets macOS recognize subsequent updates. [Apple’s guide to code signing requirements](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)
 
-Choose an identity explicitly:
-
-```bash
-make local LOCAL_CODESIGN_IDENTITY="<SHA or name>"
-```
-
-Force ad-hoc signing:
+To select or deliberately change the saved identity, use its full certificate fingerprint or unique name:
 
 ```bash
-make local LOCAL_CODESIGN_IDENTITY=-
+make pin-signing LOCAL_CODESIGN_IDENTITY="<fingerprint or name>"
 ```
+
+An explicit `make local-build LOCAL_CODESIGN_IDENTITY=-` is available for testing on a Mac with no saved identity. A pinned build rejects this override.
 
 ### Local Build Notes
 
 - **No iCloud / auto-updates / remote announcements / license checks**: All credentials and data remain strictly local.
 - **Credential storage (`LOCAL_BUILD`)**: To prevent repeated macOS Login Keychain password prompts under ad-hoc signing, `LOCAL_BUILD` stores API keys in an owner-only (`0600`) local file at `~/Library/Application Support/com.prakashjoshipax.VoiceInk/local-credentials.json` (directory `0700`). Non-`LOCAL_BUILD` signed builds use the local Data Protection Keychain.
-- **Accessibility permission after rebuild**: Ad-hoc builds produce a new code hash on every rebuild. If global shortcuts stop responding after rebuilding, reset stale TCC records and re-approve `~/Downloads/VoiceInk.app` in **System Settings → Privacy & Security → Accessibility**:
-
-  ```bash
-  tccutil reset Accessibility com.prakashjoshipax.VoiceInk
-  tccutil reset ListenEvent com.prakashjoshipax.VoiceInk
-  ```
+- macOS may request Accessibility again when moving from an ad-hoc build or a release signed with another certificate. Enable the installed VoiceInk in **System Settings → Privacy & Security → Accessibility** if prompted.
 
 ## Other Commands
 
@@ -76,11 +64,11 @@ make setup
 open VoiceInk.xcodeproj
 ```
 
-Select the `VoiceInk` scheme. If you do not have an Apple Developer Team configured, use `make local` for ad-hoc Release builds. `LOCAL_BUILD` applies through `make local` / `LocalBuild.xcconfig`.
+Select the `VoiceInk` scheme. Use `make local-build` for a verified local Release with the saved signing identity and the `LOCAL_BUILD` Swift flag.
 
 ## Troubleshooting
 
 - Run `make check` to verify the required tools.
 - If `xcode-select -p` points to Command Line Tools instead of Xcode, export `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` (or your Xcode path) before running `make local`.
 - Run `make whisper` if `whisper.xcframework` is missing.
-- If several Apple Development identities exist, set `LOCAL_CODESIGN_IDENTITY` explicitly.
+- If several signing identities match, use `make pin-signing LOCAL_CODESIGN_IDENTITY="<fingerprint>"` to select one.

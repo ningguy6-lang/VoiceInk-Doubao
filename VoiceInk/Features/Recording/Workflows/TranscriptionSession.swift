@@ -141,12 +141,17 @@ final class StreamingTranscriptionSession: TranscriptionSession {
         let isUnified = model.provider == .fluidAudio
             && FluidAudioModelManager.isParakeetUnifiedModel(named: model.name)
         let requiresStreaming = CloudProviderRegistry.provider(for: model.provider)?.isStreamingOnly == true
-        if isUnified || requiresStreaming || model.provider == .elevenLabs {
+        let doubaoWithoutFileKey = model.provider == .doubao && !DoubaoRecognitionRoute.file.hasSavedKey
+        if isUnified || requiresStreaming || doubaoWithoutFileKey || model.provider == .elevenLabs {
             // ElevenLabs must finish startup before its error can decide whether batch
             // fallback is allowed. The other paths require streaming to produce a result.
             await startupTask?.value
         }
         try checkCancellation()
+        if doubaoWithoutFileKey, let startupError {
+            stopStreaming()
+            throw startupError
+        }
         if let error = startupError as? ElevenLabsStreamingError, !error.allowsBatchFallback {
             stopStreaming()
             throw error
@@ -174,6 +179,10 @@ final class StreamingTranscriptionSession: TranscriptionSession {
                 if isCancelled || Task.isCancelled || error is CancellationError {
                     throw CancellationError()
                 }
+                if doubaoWithoutFileKey {
+                    stopStreaming()
+                    throw error
+                }
                 if let error = error as? ElevenLabsStreamingError, !error.allowsBatchFallback {
                     throw error
                 }
@@ -183,6 +192,9 @@ final class StreamingTranscriptionSession: TranscriptionSession {
 
         stopStreaming()
         try checkCancellation()
+        if doubaoWithoutFileKey {
+            throw StreamingTranscriptionError.serverError("豆包未返回完整的流式结果。可配置文件识别密钥以启用回退。")
+        }
 
         let fallbackStart = Date()
         logger.notice(

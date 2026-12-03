@@ -8,6 +8,7 @@ struct OnboardingView: View {
     @EnvironmentObject var aiService: AIService
     @EnvironmentObject var enhancementService: AIEnhancementService
     @StateObject private var coordinator = OnboardingCoordinator()
+    @State private var showFullRestore = false
     let contentMaxWidth: CGFloat = 560
 
     var body: some View {
@@ -180,16 +181,19 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            OnboardingProgressBadge(
-                currentStep: coordinator.currentStepNumber,
-                totalSteps: coordinator.totalStepCount
-            )
+            HStack(spacing: 16) {
+                OnboardingProgressBadge(
+                    currentStep: coordinator.currentStepNumber,
+                    totalSteps: coordinator.totalStepCount
+                )
+                Button(backupText("Restore full backup")) { showFullRestore = true }.buttonStyle(.link)
+            }
             .padding(.leading, 28)
             .padding(.bottom, 26)
-            .allowsHitTesting(false)
 
         }
         .frame(minWidth: 820, minHeight: 680)
+        .sheet(isPresented: $showFullRestore) { FullBackupView() }
         .overlay(alignment: .topTrailing) {
             if showsSkipButton && coordinator.requiredPermissionsGranted {
                 Button("Skip") {

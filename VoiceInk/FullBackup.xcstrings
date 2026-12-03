@@ -1,0 +1,1176 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Choose a destination outside VoiceInk’s data folders so the backup does not include itself.": {
+      "extractionState": "manual",
+      "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "请把备份保存到 VoiceInk 数据目录以外的位置，以免下次重复打包备份文件。" } } }
+    },
+    "A different file already uses this server filename. Save your local copy or choose a new upload name.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器上的同名文件内容不同。你可以保存本地副本，或换一个文件名重试。"
+          }
+        }
+      }
+    },
+    "A file changed during backup. Finish recording or downloading models and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件在备份期间发生了变化。请等录音或模型下载结束后重试。"
+          }
+        }
+      }
+    },
+    "A restore is already prepared. Reopen VoiceInk to finish it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有一份备份等待恢复。请退出并重新打开 VoiceInk。"
+          }
+        }
+      }
+    },
+    "Action": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "操作"
+          }
+        }
+      }
+    },
+    "Another backup operation is using the saved upload. Try again when it finishes.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂存的备份正在使用，完成后可以重试。"
+          }
+        }
+      }
+    },
+    "Anyone who can read this ZIP can read your API keys, transcripts and recordings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "能读取此 ZIP 的人也能读取其中的 API 密钥、转写文本和录音。"
+          }
+        }
+      }
+    },
+    "Back": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回"
+          }
+        }
+      }
+    },
+    "Back up": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份"
+          }
+        }
+      }
+    },
+    "Backup contents": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份内容"
+          }
+        }
+      }
+    },
+    "Backup file": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份文件"
+          }
+        }
+      }
+    },
+    "Backup format": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份格式"
+          }
+        }
+      }
+    },
+    "Backup password": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份密码"
+          }
+        }
+      }
+    },
+    "Backup source": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份来源"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消"
+          }
+        }
+      }
+    },
+    "Canceled": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消"
+          }
+        }
+      }
+    },
+    "Choose a backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择备份"
+          }
+        }
+      }
+    },
+    "Choose local file…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择本地文件…"
+          }
+        }
+      }
+    },
+    "Collecting settings, history, recordings and models…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在打包设置、历史记录、录音和模型…"
+          }
+        }
+      }
+    },
+    "Comparing the copy already on WebDAV…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在核对服务器上的同名备份…"
+          }
+        }
+      }
+    },
+    "Confirm backup password": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认备份密码"
+          }
+        }
+      }
+    },
+    "Could not open VoiceInk": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开 VoiceInk"
+          }
+        }
+      }
+    },
+    "Could not restore backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法恢复备份"
+          }
+        }
+      }
+    },
+    "Created": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建时间"
+          }
+        }
+      }
+    },
+    "Dictionary words": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "词典词条"
+          }
+        }
+      }
+    },
+    "Directory URL": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目录地址"
+          }
+        }
+      }
+    },
+    "Discard prepared restore": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消这次恢复"
+          }
+        }
+      }
+    },
+    "Discard saved upload": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃本地暂存"
+          }
+        }
+      }
+    },
+    "Discard the saved upload on this Mac?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃这台 Mac 上暂存的待上传备份？"
+          }
+        }
+      }
+    },
+    "Done": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完成"
+          }
+        }
+      }
+    },
+    "Downloading backup…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在下载备份…"
+          }
+        }
+      }
+    },
+    "Encrypted backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加密备份"
+          }
+        }
+      }
+    },
+    "Encrypting backup…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在加密备份…"
+          }
+        }
+      }
+    },
+    "Enter a WebDAV directory URL beginning with https:// or http://.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入以 https:// 或 http:// 开头的 WebDAV 目录地址。"
+          }
+        }
+      }
+    },
+    "Enter the password used to encrypt this backup.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入创建这份备份时使用的备份密码。"
+          }
+        }
+      }
+    },
+    "File size": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件大小"
+          }
+        }
+      }
+    },
+    "Finish the current recording or transcription before starting a full backup.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请等当前录音或转写完成后再备份。"
+          }
+        }
+      }
+    },
+    "Full backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整备份"
+          }
+        }
+      }
+    },
+    "Full backup restored": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整备份已恢复"
+          }
+        }
+      }
+    },
+    "HTTP sends your WebDAV login over an unencrypted connection.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用 HTTP 会以明文传输 WebDAV 登录凭据。"
+          }
+        }
+      }
+    },
+    "Includes settings, modes, shortcuts, dictionary, history, recordings, provider keys, custom sounds and downloaded VoiceInk models.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包括设置、模式、快捷键、词典、转写历史、录音、服务商密钥、自定义提示音和已下载的 VoiceInk 模型。"
+          }
+        }
+      }
+    },
+    "Keep this password to restore on any Mac. VoiceInk cannot recover it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请保存好备份密码。换 Mac 恢复时需要输入，遗失后无法找回。"
+          }
+        }
+      }
+    },
+    "List WebDAV backups": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列出 WebDAV 备份"
+          }
+        }
+      }
+    },
+    "Local file": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地文件"
+          }
+        }
+      }
+    },
+    "No VoiceInk backups in this directory.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个目录里没有 VoiceInk 备份。"
+          }
+        }
+      }
+    },
+    "Plain ZIP": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "普通 ZIP（不加密）"
+          }
+        }
+      }
+    },
+    "Prepare restore": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备恢复"
+          }
+        }
+      }
+    },
+    "Quit VoiceInk": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出 VoiceInk"
+          }
+        }
+      }
+    },
+    "Quit and reopen this copy of VoiceInk to apply the backup. Changes made before reopening will be replaced.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出并重新打开这个版本的 VoiceInk 即可恢复。重开前新增的数据也会被备份替换。"
+          }
+        }
+      }
+    },
+    "Quit the other copy of VoiceInk, then reopen this one to restore.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请退出其他正在运行的 VoiceInk，再重新打开这个版本以恢复备份。"
+          }
+        }
+      }
+    },
+    "Reading WebDAV directory…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取 WebDAV 目录…"
+          }
+        }
+      }
+    },
+    "Recording files": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音文件"
+          }
+        }
+      }
+    },
+    "Replace this Mac’s VoiceInk data?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换这台 Mac 上的 VoiceInk 数据？"
+          }
+        }
+      }
+    },
+    "Replacement rules": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "替换规则"
+          }
+        }
+      }
+    },
+    "Restore": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复"
+          }
+        }
+      }
+    },
+    "Restore full backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复完整备份"
+          }
+        }
+      }
+    },
+    "Restore interrupted": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复曾被中断"
+          }
+        }
+      }
+    },
+    "Restore prepared": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份已校验，可以恢复"
+          }
+        }
+      }
+    },
+    "Restored file size": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解包后大小"
+          }
+        }
+      }
+    },
+    "Retry upload": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新上传"
+          }
+        }
+      }
+    },
+    "Retry with a new name": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "换个文件名重试"
+          }
+        }
+      }
+    },
+    "Review backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览备份"
+          }
+        }
+      }
+    },
+    "Save a copy…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "另存副本…"
+          }
+        }
+      }
+    },
+    "Save full backup…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存完整备份…"
+          }
+        }
+      }
+    },
+    "Save to": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存位置"
+          }
+        }
+      }
+    },
+    "Saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存"
+          }
+        }
+      }
+    },
+    "Saved credentials": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的密钥和凭据"
+          }
+        }
+      }
+    },
+    "Saved upload": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待上传的备份"
+          }
+        }
+      }
+    },
+    "Saving local backup…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在保存本地备份…"
+          }
+        }
+      }
+    },
+    "Server backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器上的备份"
+          }
+        }
+      }
+    },
+    "Settings, keys, history, recordings and app-managed models will be replaced when you reopen VoiceInk.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新打开 VoiceInk 时，备份将替换当前设置、密钥、历史记录、录音和 VoiceInk 管理的模型。"
+          }
+        }
+      }
+    },
+    "Test directory access": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "测试目录连接"
+          }
+        }
+      }
+    },
+    "Testing directory access…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在测试目录连接…"
+          }
+        }
+      }
+    },
+    "The WebDAV server is out of storage space.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 服务器存储空间不足。"
+          }
+        }
+      }
+    },
+    "The WebDAV server returned HTTP %d.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 服务器返回了 HTTP %d。"
+          }
+        }
+      }
+    },
+    "The backup is incomplete or damaged.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份不完整或已损坏。"
+          }
+        }
+      }
+    },
+    "The backup password is incorrect or the encrypted file is damaged.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份密码不正确，或加密文件已损坏。"
+          }
+        }
+      }
+    },
+    "The backup passwords do not match.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两次输入的备份密码不一致。"
+          }
+        }
+      }
+    },
+    "The packed file is saved on this Mac. Retry sends the same file again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打好的备份已保存在这台 Mac 上。重试会重新发送这份文件。"
+          }
+        }
+      }
+    },
+    "The saved upload changed or is incomplete. Reopen the backup window to check it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂存的备份已变动或不完整，请重新打开备份窗口检查。"
+          }
+        }
+      }
+    },
+    "The server did not return a valid WebDAV response.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器没有返回有效的 WebDAV 响应。"
+          }
+        }
+      }
+    },
+    "The verified restore files changed. Discard this restore and select the original backup again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "准备恢复的文件在校验后发生了变化，请取消这次恢复，重新选择原备份。"
+          }
+        }
+      }
+    },
+    "This Mac": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台 Mac"
+          }
+        }
+      }
+    },
+    "This saved upload belongs to a different WebDAV directory or account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这份待上传的备份属于另一个 WebDAV 目录或账号。"
+          }
+        }
+      }
+    },
+    "This step needs %@ of disk space. %@ is available.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这一步需要 %@ 磁盘空间，当前可用 %@。"
+          }
+        }
+      }
+    },
+    "This version of VoiceInk cannot read this backup format.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个版本的 VoiceInk 无法读取该备份格式。"
+          }
+        }
+      }
+    },
+    "Transcriptions": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "转写记录"
+          }
+        }
+      }
+    },
+    "Upload full backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上传完整备份"
+          }
+        }
+      }
+    },
+    "Uploaded": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已上传"
+          }
+        }
+      }
+    },
+    "Uploading to WebDAV…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在上传到 WebDAV…"
+          }
+        }
+      }
+    },
+    "Use a full backup to move all your data. Settings JSON can be imported by category.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用「完整备份」迁移全部数据。设置 JSON 支持按类别导入。"
+          }
+        }
+      }
+    },
+    "Use this backup…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用这份备份…"
+          }
+        }
+      }
+    },
+    "Username": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "用户名"
+          }
+        }
+      }
+    },
+    "Verified backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已校验的备份"
+          }
+        }
+      }
+    },
+    "Verify and preview": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校验并预览"
+          }
+        }
+      }
+    },
+    "Verifying backup and preparing restore…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在校验备份并准备恢复…"
+          }
+        }
+      }
+    },
+    "VoiceInk could not access all of its saved databases.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取完整的 VoiceInk 数据库。"
+          }
+        }
+      }
+    },
+    "VoiceInk could not encrypt the backup.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加密备份。"
+          }
+        }
+      }
+    },
+    "VoiceInk is ready to open with your restored data.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VoiceInk 将载入刚恢复的数据。"
+          }
+        }
+      }
+    },
+    "Back up or restore…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份与恢复…"
+          }
+        }
+      }
+    },
+    "WebDAV connection": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 连接"
+          }
+        }
+      }
+    },
+    "WebDAV could not find this directory or backup. Check the directory URL.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器找不到这个目录或备份，请检查目录地址。"
+          }
+        }
+      }
+    },
+    "WebDAV denied access. Check the username, app password and directory permissions.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 拒绝访问，请检查用户名、应用密码和目录权限。"
+          }
+        }
+      }
+    },
+    "WebDAV directory is accessible.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 目录可以访问。"
+          }
+        }
+      }
+    },
+    "WebDAV password": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WebDAV 登录密码"
+          }
+        }
+      }
+    },
+    "You can create a fresh backup after discarding this local upload.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "丢弃本地暂存后，可以重新创建备份。"
+          }
+        }
+      }
+    },
+    "Your previous data has been restored. You can retry the backup from Settings.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已还原到恢复前的数据。你可以从设置中重试。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

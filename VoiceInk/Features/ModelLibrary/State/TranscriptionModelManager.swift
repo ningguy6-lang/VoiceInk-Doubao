@@ -58,7 +58,7 @@ class TranscriptionModelManager: ObservableObject {
                 return true
             default:
                 if let cloudProvider = CloudProviderRegistry.provider(for: model.provider) {
-                    return APIKeyManager.shared.hasAPIKey(forProvider: cloudProvider.providerKey)
+                    return cloudProvider.hasConfiguredKey(for: model.name)
                 }
                 return false
             }

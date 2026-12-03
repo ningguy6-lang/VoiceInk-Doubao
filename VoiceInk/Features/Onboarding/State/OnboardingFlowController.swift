@@ -345,9 +345,7 @@ final class OnboardingFlowController {
             return
         }
 
-        coordinator.isSelectedTranscriptionProviderVerified = APIKeyManager.shared.hasAPIKey(
-            forProvider: provider.providerKey
-        )
+        coordinator.isSelectedTranscriptionProviderVerified = provider.hasConfiguredKey
     }
 
     func selectOnboardingTranscriptionSetup(_ kind: OnboardingTranscriptionSetupKind) {

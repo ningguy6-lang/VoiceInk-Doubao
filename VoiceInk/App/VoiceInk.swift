@@ -5,7 +5,6 @@ import OSLog
 import SwiftData
 import SwiftUI
 
-@main
 struct VoiceInkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     let container: ModelContainer
@@ -44,6 +43,10 @@ struct VoiceInkApp: App {
         URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
 
         AppDefaults.registerDefaults()
+        if let login = UserDefaults.standard.object(forKey: FullBackupSettings.restoredLoginPreference) as? Bool {
+            LaunchAtLoginManager.shared.setEnabled(login)
+            UserDefaults.standard.removeObject(forKey: FullBackupSettings.restoredLoginPreference)
+        }
         StreamingKeysMigration.migrateSonioxV6()
         AppLanguagePreference.applyStored()
         AppAppearancePreference.applyStored()
@@ -51,12 +54,7 @@ struct VoiceInkApp: App {
 
         let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "Initialization")
         // Keep existing model order stable; append new models after synced entities.
-        let schema = Schema([
-            Transcription.self,
-            VocabularyWord.self,
-            WordReplacement.self,
-            SessionMetric.self,
-        ])
+        let schema = Self.storageSchema
         let resolvedContainer: ModelContainer
 
         // Attempt 1: Try persistent storage
@@ -195,7 +193,7 @@ struct VoiceInkApp: App {
 
     // MARK: - Container Creation Helpers
 
-    private static func fullErrorDescription(_ error: Error, depth: Int = 0) -> String {
+    nonisolated private static func fullErrorDescription(_ error: Error, depth: Int = 0) -> String {
         let ns = error as NSError
         let indent = String(repeating: "  ", count: depth)
         var lines: [String] = []
@@ -219,11 +217,14 @@ struct VoiceInkApp: App {
         return lines.joined(separator: "\n")
     }
 
-    private static func createPersistentContainer(schema: Schema, logger: Logger) throws -> ModelContainer {
-        let appSupportURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.prakashjoshipax.VoiceInk", isDirectory: true)
+    nonisolated static var storageSchema: Schema {
+        Schema([Transcription.self, VocabularyWord.self, WordReplacement.self, SessionMetric.self])
+    }
 
-        try? FileManager.default.createDirectory(at: appSupportURL, withIntermediateDirectories: true)
+    nonisolated static func createPersistentContainer(
+        schema: Schema, logger: Logger, at appSupportURL: URL = FullBackupLocations.current.appData
+    ) throws -> ModelContainer {
+        try FileManager.default.createDirectory(at: appSupportURL, withIntermediateDirectories: true)
 
         let defaultStoreURL = appSupportURL.appendingPathComponent("default.store")
         let dictionaryStoreURL = appSupportURL.appendingPathComponent("dictionary.store")

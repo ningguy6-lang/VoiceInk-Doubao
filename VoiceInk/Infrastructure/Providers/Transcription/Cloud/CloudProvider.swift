@@ -8,6 +8,7 @@ protocol CloudProvider: Sendable {
     var models: [CloudModel] { get }
     /// True when the provider has no batch HTTP endpoint and requires streaming for all transcription.
     var isStreamingOnly: Bool { get }
+    func hasConfiguredKey(for modelName: String?) -> Bool
 
     func transcribe(
         audioData: Data, fileName: String, apiKey: String, model: String, language: String?,
@@ -19,6 +20,11 @@ protocol CloudProvider: Sendable {
 
 extension CloudProvider {
     var isStreamingOnly: Bool { false }
+    var hasConfiguredKey: Bool { hasConfiguredKey(for: nil) }
+
+    func hasConfiguredKey(for modelName: String?) -> Bool {
+        APIKeyManager.shared.hasAPIKey(forProvider: providerKey)
+    }
 
     /// Streaming-only providers inherit this and get a clear error if batch is somehow attempted.
     /// Providers that support batch transcription override this with their real implementation.

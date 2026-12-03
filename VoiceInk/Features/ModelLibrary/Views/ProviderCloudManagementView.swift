@@ -195,7 +195,8 @@ private struct ProviderListRow: View {
     let onSelect: () -> Void
 
     private var isConfigured: Bool {
-        APIKeyManager.shared.hasAPIKey(forProvider: descriptor.providerKey)
+        if let provider = descriptor.cloudProvider { return provider.hasConfiguredKey }
+        return APIKeyManager.shared.hasAPIKey(forProvider: descriptor.providerKey)
     }
 
     private var statusText: LocalizedStringKey {

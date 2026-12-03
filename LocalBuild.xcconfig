@@ -1,9 +1,5 @@
 // LocalBuild.xcconfig
-// Build configuration for local builds with an ad-hoc fallback when no Apple Development identity is available.
-// Applied only by `make local` on top of Release; normal Xcode configurations are unchanged.
-
-// make local selects an Apple Development identity or the ad-hoc fallback.
-// Leave CODE_SIGN_IDENTITY unset here: -xcconfig overrides command-line settings.
+// Shared local-build settings. The optional user file pins the Release certificate.
 CODE_SIGN_STYLE = Manual
 DEVELOPMENT_TEAM =
 PROVISIONING_PROFILE_SPECIFIER =
@@ -13,3 +9,5 @@ PROVISIONING_PROFILE_SPECIFIER =
 
 // Add LOCAL_BUILD compilation flag so Swift code can use #if LOCAL_BUILD
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) LOCAL_BUILD
+
+#include? ".voiceink-signing.xcconfig"

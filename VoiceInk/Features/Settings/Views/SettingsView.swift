@@ -1,10 +1,12 @@
 import Carbon.HIToolbox
 import Cocoa
+import SwiftData
 import SwiftUI
 
 @MainActor
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
+    @EnvironmentObject private var engine: VoiceInkEngine
     @EnvironmentObject private var menuBarManager: MenuBarManager
     @EnvironmentObject private var recordingShortcutManager: RecordingShortcutManager
     @EnvironmentObject private var recorderUIManager: RecorderUIManager
@@ -28,6 +30,7 @@ struct SettingsView: View {
     @State private var showLanguageRestartAlert = false
     @State private var cancelRecordingShortcutRecorderResetID = 0
     @State private var isImportingSettings = false
+    @State private var showFullBackup = false
 
     @State private var isRestoreClipboardExpanded = false
 
@@ -253,6 +256,9 @@ struct SettingsView: View {
             }
 
             Section {
+                LabeledContent(backupText("Full backup")) {
+                    Button(backupText("Back up or restore…")) { showFullBackup = true }
+                }
                 LabeledContent("Export Settings") {
                     Button("Export") {
                         Task {
@@ -292,7 +298,7 @@ struct SettingsView: View {
             } header: {
                 Text("Backup")
             } footer: {
-                Text("Export all settings, or choose specific categories when importing a backup.")
+                Text(backupText("Use a full backup to move all your data. Settings JSON can be imported by category."))
             }
 
             Section("Diagnostics") {
@@ -300,6 +306,17 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showFullBackup) {
+            FullBackupView {
+                guard engine.recordingState == .idle, !AudioTranscriptionManager.shared.isProcessingQueue else {
+                    throw FullBackupError.recordingInProgress
+                }
+                guard modelContext.container.configurations.allSatisfy({ !$0.isStoredInMemoryOnly }) else {
+                    throw FullBackupError.storageUnavailable
+                }
+                try modelContext.save()
+            }
+        }
         .scrollContentBackground(.hidden)
         .alert("Reset Onboarding", isPresented: $showResetOnboardingAlert) {
             Button("Cancel", role: .cancel) {}

@@ -32,12 +32,10 @@ final class KeychainService {
 
     #if LOCAL_BUILD
         private let localStoreLock = OSAllocatedUnfairLock<[String: String]?>(initialState: nil)
-        private let defaults = UserDefaults.standard
+        private let defaults: UserDefaults
+        private let defaultsDomain: String
         private let legacyLocalPrefix = "LocalKeychain_"
-        private let localStoreDirectoryURL: URL = {
-            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            return appSupport.appendingPathComponent("com.prakashjoshipax.VoiceInk", isDirectory: true)
-        }()
+        private let localStoreDirectoryURL: URL
         private var localStoreFileURL: URL {
             localStoreDirectoryURL.appendingPathComponent("local-credentials.json", isDirectory: false)
         }
@@ -45,7 +43,17 @@ final class KeychainService {
         private let service = "com.prakashjoshipax.VoiceInk"
     #endif
 
-    private init() {}
+    #if LOCAL_BUILD
+        init(localDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("com.prakashjoshipax.VoiceInk", isDirectory: true),
+             defaults: UserDefaults = .standard, domain: String = Bundle.main.bundleIdentifier!) {
+            self.localStoreDirectoryURL = localDirectory
+            self.defaults = defaults
+            self.defaultsDomain = domain
+        }
+    #else
+        private init() {}
+    #endif
 
     // MARK: - Public API
 
@@ -277,6 +285,70 @@ final class KeychainService {
                     "Failed to check keychain item for key: \(key, privacy: .public), status: \(status, privacy: .public)"
                 )
                 return nil
+            }
+        #endif
+    }
+
+    /// The same portable representation is used by signed and local builds.
+    /// Enumerate this service only, including credentials for custom providers.
+    func backupItems() throws -> [String: Data] {
+        #if LOCAL_BUILD
+            return try localStoreLock.withLock { _ in
+                let domain = defaults.persistentDomain(forName: defaultsDomain) ?? [:]
+                var items = domain.reduce(into: [String: Data]()) { result, item in
+                    if item.key.hasPrefix(legacyLocalPrefix), let bytes = item.value as? Data {
+                        result[String(item.key.dropFirst(legacyLocalPrefix.count))] = bytes
+                    }
+                }
+                if FileManager.default.fileExists(atPath: localStoreFileURL.path) {
+                    let saved = try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: localStoreFileURL))
+                    items.merge(saved) { _, new in new }
+                }
+                return items
+            }
+        #else
+            var query = baseQuery(forKey: "")
+            query.removeValue(forKey: kSecAttrAccount as String)
+            query[kSecMatchLimit as String] = kSecMatchLimitAll
+            query[kSecReturnAttributes as String] = true
+            query[kSecReturnData as String] = true
+            var output: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &output)
+            if status == errSecItemNotFound { return [:] }
+            guard status == errSecSuccess, let rows = output as? [[String: Any]] else {
+                throw NSError(domain: NSOSStatusErrorDomain, code: Int(status == errSecSuccess ? errSecDecode : status))
+            }
+            var items: [String: Data] = [:]
+            for row in rows {
+                guard let key = row[kSecAttrAccount as String] as? String,
+                    let data = row[kSecValueData as String] as? Data
+                else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDecode)) }
+                items[key] = data
+            }
+            return items
+        #endif
+    }
+
+    func replaceBackupItems(_ items: [String: Data]) throws {
+        #if LOCAL_BUILD
+            try localStoreLock.withLock { cache in
+                let encoded = items.mapValues { $0.base64EncodedString() }
+                guard persistLocalStoreLocked(encoded) else { throw CocoaError(.fileWriteUnknown) }
+                cache = encoded
+            }
+            let domain = defaults.persistentDomain(forName: defaultsDomain) ?? [:]
+            for key in domain.keys where key.hasPrefix(legacyLocalPrefix) {
+                defaults.removeObject(forKey: key)
+            }
+        #else
+            let old = try backupItems()
+            for (key, bytes) in items where old[key] != bytes {
+                guard save(data: bytes, forKey: key, accessibility: .afterFirstUnlockThisDeviceOnly) else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+            }
+            for key in old.keys where items[key] == nil {
+                guard delete(forKey: key) else { throw CocoaError(.fileWriteNoPermission) }
             }
         #endif
     }

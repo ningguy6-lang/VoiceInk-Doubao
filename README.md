@@ -20,7 +20,7 @@
 ## 相对上游的主要修改（Modifications from Upstream）
 
 1. **原生接入豆包语音识别（Doubao ASR）**
-   - 新增 [DoubaoProvider.swift](VoiceInk/Infrastructure/Providers/Transcription/Cloud/DoubaoProvider.swift)，支持火山引擎大模型录音文件识别 **Doubao Seed ASR 2.0**（`volc.seedasr.auc`，Base64 提交 + 轮询查询）与 **Doubao BigASR Flash**（`volc.bigasr.auc_turbo`）。
+   - **Doubao Seed ASR 2.0** 支持录音时通过 WebSocket 实时转写，也支持录音结束后提交文件（`volc.seedasr.auc`）。**Doubao BigASR Flash** 提供文件识别（`volc.bigasr.auc_turbo`）。
    - 支持纯 `X-Api-Key` 鉴权、自动清洗前后空白/不可见字符/引号及误贴前缀，正确识别 `45000092` 鉴权通过响应并拦截 `45000000`/`45000010`/`45000030` 鉴权错误。
    - 在 Doubao 供应商详情面板提供可随时开关的 **识别选项**（均默认开启）：文本规范化（`enable_itn`）、自动标点（`enable_punc`）、语义顺滑（`enable_ddc`，自动去除“呃、嗯”等口头禅与口吃重复）。
    - **不含任何内置或硬编码 API Key**，所有密钥均由用户在界面中自行填写。
@@ -34,6 +34,12 @@
 5. **本地自编译（`LOCAL_BUILD`）免反复弹钥匙串密码优化**
    - 无 Apple 开发者证书使用临时签名（ad-hoc）本地编译时，macOS 旧版“登录”钥匙串会在每次读取/重编时反复弹出密码授权框。
    - 本分支在 `#if LOCAL_BUILD` 下将 API Key 存于本机当前用户独享权限（目录 `0700`、文件 `0600`）的 `~/Library/Application Support/com.prakashjoshipax.VoiceInk/local-credentials.json` 并配合内存缓存，彻底避免重复弹窗（正式签名的非 `LOCAL_BUILD` 构建仍使用本机 Data Protection Keychain，不经过 iCloud）。
+
+6. **WebDAV 完整备份与恢复**
+   - 在「设置 → 备份」的「完整备份」一行点「备份与恢复…」，保存位置可选 WebDAV 或「这台 Mac」。WebDAV 提供目录连接测试。两种位置都支持本机加密的 `.vibak` 和普通 ZIP。普通 ZIP 中的服务商密钥、转写文本和录音可直接读取。
+   - 上传前会在这台 Mac 上暂存打好的文件。断线或取消后，重新打开备份窗口可重传同一份文件，也可把它另存到本机。遇到同名远端文件时，软件会逐字节核对，再决定是否标记上传成功。
+   - 备份包含 VoiceInk 的设置、模式、快捷键、词典与替换规则、两套豆包密钥及其他服务商凭据、历史、统计、录音、自定义提示音和应用管理的本地模型。在「恢复」或新 Mac 的首次设置页面选中备份，点「校验并预览」查看记录、录音和凭据数量。确认后退出并重新打开应用即可恢复。
+   - 加密使用 libsodium 的 Argon2id 和 XChaCha20-Poly1305 secretstream。请另行保管备份密码。文件头记录了格式版本和加密方案，后续更换写入方案时可保留旧备份的读取器。新 Mac 上的麦克风、辅助功能权限由 macOS 单独管理。
 
 ## 核心功能
 
@@ -60,12 +66,12 @@ open ~/Downloads/VoiceInk.app
 ```
 
 ### 配置豆包语音识别（Doubao）
-1. 在火山引擎语音控制台开通 **录音文件识别大模型 2.0**（资源 ID：`volc.seedasr.auc`）并获取 `X-Api-Key`。
-2. 打开 VoiceInk → **AI Models（AI 模型）→ Cloud → Doubao**，粘贴纯 `X-Api-Key` 字符串并点击 **Verify（验证）**。
-3. 在 **Modes（模式）** 中选择 **Doubao Seed ASR 2.0**，并在 **设置 → 快捷键** 中配置你的录音快捷键。
+1. 在火山引擎语音控制台开通需要的文件或流式识别服务，获取对应项目的 `X-Api-Key`。
+2. 打开 **模型目录 → 云端 → Doubao**，分别在 **文件识别密钥** 和 **流式识别密钥** 中验证并保存对应的密钥。已有密钥会继续用于文件识别。流式密钥留空时会共用文件密钥，可点击 **测试共用密钥** 确认流式权限。若开通了并发版，请在 **流式资源 ID** 中选择对应版本。
+3. 在同一窗口顶部的 **录音识别方式** 选择 **文件识别** 或 **实时流式**。设置作用于显示的当前模式，从下次录音生效。选择流式会使用 Seed ASR 2.0，流式失败时可用已保存的文件密钥重试。
 4. 如需使用 **DeepSeek** 云端润色，同样在 **AI Models → Cloud → DeepSeek** 填入 DeepSeek API Key，验证通过后会自动拉取云端模型列表。
 
-> **关于本地签名与辅助功能权限的说明**：无 Apple Developer 证书时，`make local` 默认会退回临时签名（ad-hoc），每次重新编译都会改变二进制哈希，需重新勾选辅助功能权限。**推荐在 macOS「钥匙串访问」里创建一个名为 `VoiceInk Local Signing` 的本地自签名“代码签名”证书**（详见 [BUILDING.md](BUILDING.md)），`make local` 会自动优先使用它签名，此后无论重编多少次都不需要再重新授权辅助功能。
+> **本地签名与辅助功能权限**　首次运行 `make local` 或 `make local-build` 会选定代码签名证书，并在这台 Mac 上保存其指纹。后续构建沿用该证书，证书或私钥缺失时会停止。使用同一证书更新，一般可以沿用已有的辅助功能授权。从临时签名或其他证书切换时，macOS 可能要求再次确认。[本地证书的创建和选择方法](BUILDING.md)
 
 ## License
 

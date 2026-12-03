@@ -28,6 +28,7 @@ final class APIKeyManager {
         "cartesia": "cartesiaAPIKey",
         "zoom scribe": "zoomScribeAPIKey",
         "doubao": "doubaoAPIKey",
+        "doubaostreaming": "doubaoStreamingAPIKey",
         "openai": "openAIAPIKey",
         "anthropic": "anthropicAPIKey",
         "deepseek": "deepSeekAPIKey",

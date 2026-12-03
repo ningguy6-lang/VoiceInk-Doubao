@@ -8,15 +8,8 @@ struct ProviderDetailPanel: View {
     @EnvironmentObject private var aiService: AIService
     @EnvironmentObject private var transcriptionModelManager: TranscriptionModelManager
 
-    @State private var apiKey = ""
-    @State private var isVerifying = false
     @State private var isRefreshingOpenRouterModels = false
     @State private var isRefreshingDeepSeekModels = false
-    @State private var verificationMessage: String?
-    @State private var verificationDetailMessage: String?
-    @State private var verificationSucceeded = false
-    @State private var isShowingRemoveAPIKeyConfirmation = false
-    @State private var activeDescriptorID = ""
     @AppStorage(DoubaoProvider.enableITNKey) private var doubaoEnableITN = true
     @AppStorage(DoubaoProvider.enablePuncKey) private var doubaoEnablePunc = true
     @AppStorage(DoubaoProvider.enableDDCKey) private var doubaoEnableDDC = true
@@ -38,10 +31,14 @@ struct ProviderDetailPanel: View {
         QuickPanelScaffold {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    apiKeySection
-
                     if descriptor.cloudProvider?.modelProvider == .doubao {
+                        DoubaoRecordingModePicker(hasFileKey: DoubaoRecognitionRoute.file.hasSavedKey)
+                        keySection(for: .file)
+                        keySection(for: .streaming)
                         doubaoOptionsSection
+                    } else {
+                        keySection(for: nil)
+                            .id(descriptor.id)
                     }
 
                     if descriptor.hasTranscription {
@@ -59,9 +56,9 @@ struct ProviderDetailPanel: View {
         } header: {
             header
         }
-        .onAppear(perform: loadSavedAPIKey)
+        .onAppear(perform: loadProvider)
         .onChange(of: descriptor.id) { _, _ in
-            resetProviderState()
+            loadProvider()
         }
     }
 
@@ -92,200 +89,6 @@ struct ProviderDetailPanel: View {
         }
         .padding(.horizontal, 20)
         .frame(height: QuickPanelMetrics.headerHeight)
-    }
-
-    private var apiKeySection: some View {
-        ProviderConfigurationGroup(title: "Connection") {
-            VStack(alignment: .leading, spacing: 8) {
-                if isConfigured {
-                    verifiedAPIKeyRow
-                } else {
-                    apiKeyInputRow
-                }
-
-                verificationStatusMessage
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var verificationStatusMessage: some View {
-        if let verificationMessage {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verificationMessage)
-                    .font(.caption)
-                    .fontWeight(.medium)
-                    .foregroundStyle(verificationSucceeded ? AppTheme.Status.positive : AppTheme.Status.error)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if let verificationDetailMessage, !verificationSucceeded {
-                    Text(verificationDetailMessage)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.Status.error.opacity(0.82))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    private var verifiedAPIKeyRow: some View {
-        HStack(spacing: 12) {
-            providerDetailIcon("checkmark.seal.fill")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Key verified")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-
-                if let obfuscatedKey {
-                    Text(obfuscatedKey)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 12)
-
-            Button {
-                testSavedAPIKey()
-            } label: {
-                HStack(spacing: 5) {
-                    if isVerifying {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "bolt.horizontal.circle")
-                    }
-                    Text(isVerifying ? "测试中" : "测试连接")
-                }
-                .font(.system(size: 12, weight: .medium))
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(isVerifying)
-            .help("测试当前已保存的 API 密钥连通性")
-
-            Button {
-                isShowingRemoveAPIKeyConfirmation = true
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
-            }
-            .controlSize(.small)
-            .buttonStyle(.borderless)
-            .disabled(isVerifying)
-            .help("Remove API key")
-        }
-        .padding(12)
-        .background(ProviderSurface(cornerRadius: 8))
-        .alert("Remove API Key?", isPresented: $isShowingRemoveAPIKeyConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button("Remove", role: .destructive) {
-                removeAPIKey()
-            }
-        } message: {
-            Text(
-                String(
-                    format: String(localized: "This will remove your %@ API key. You can add it again later."),
-                    descriptor.displayName))
-        }
-    }
-
-    private var apiKeyInputRow: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                providerDetailIcon("key.fill")
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("API Key")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-                }
-            }
-
-            HStack(spacing: 8) {
-                SecureField("Paste API key", text: $apiKey)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
-                    .disabled(isVerifying)
-                    .onChange(of: apiKey) { _, newValue in
-                        guard !newValue.isEmpty else { return }
-                        verificationMessage = nil
-                        verificationDetailMessage = nil
-                    }
-
-                Button {
-                    verifyAndSaveAPIKey()
-                } label: {
-                    HStack(spacing: 5) {
-                        if isVerifying {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "checkmark.seal")
-                        }
-                        Text(isVerifying ? LocalizedStringKey("Verifying") : LocalizedStringKey("Verify"))
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isVerifying)
-                .opacity(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isVerifying ? 0.55 : 1)
-            }
-
-            if let consoleURL = descriptor.apiConsoleURL {
-                Link(destination: consoleURL) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "link")
-                            .font(.system(size: 11, weight: .semibold))
-
-                        Text(String(format: String(localized: "Get %@ API Key"), descriptor.displayName))
-                            .font(.system(size: 12, weight: .medium))
-
-                        Image(systemName: "arrow.up.right.square")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .foregroundStyle(.primary)
-                    .contentShape(Rectangle())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(neutralLinkButtonBackground)
-                }
-                .buttonStyle(.plain)
-                .help(String(format: String(localized: "Open %@ API key page"), descriptor.displayName))
-            }
-        }
-        .padding(12)
-        .background(ProviderSurface(cornerRadius: 8))
-    }
-
-    private func providerDetailIcon(_ systemName: String) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.primary)
-            .frame(width: 30, height: 30)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(AppTheme.Surface.control)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(AppTheme.Border.control.opacity(0.45), lineWidth: 1)
-                    )
-            )
-    }
-
-    private var neutralLinkButtonBackground: some View {
-        RoundedRectangle(cornerRadius: 7)
-            .fill(AppTheme.Surface.control)
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(AppTheme.Border.control.opacity(0.45), lineWidth: 1)
-            )
     }
 
     private var doubaoOptionsSection: some View {
@@ -572,41 +375,36 @@ struct ProviderDetailPanel: View {
             )
     }
 
-    private var obfuscatedKey: String? {
-        guard let savedKey = APIKeyManager.shared.getAPIKey(forProvider: descriptor.providerKey) else {
-            return nil
-        }
-
-        let trimmedKey = savedKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else { return nil }
-        if trimmedKey.count <= 8 {
-            return String(repeating: "\u{2022}", count: trimmedKey.count)
-        }
-
-        return
-            "\(trimmedKey.prefix(4))\(String(repeating: "\u{2022}", count: max(4, trimmedKey.count - 8)))\(trimmedKey.suffix(4))"
+    private func keySection(for route: DoubaoRecognitionRoute?) -> some View {
+        ProviderAPIKeySection(
+            descriptor: descriptor,
+            route: route,
+            verificationContext: route == .streaming ? doubaoStreamingResourceID : nil,
+            verify: { key in await runConnectionCheck(with: key, route: route) },
+            onKeyChange: { key in
+                if let key, let provider = descriptor.aiProvider, aiService.selectedProvider == provider {
+                    aiService.apiKey = key
+                    aiService.isAPIKeyValid = true
+                }
+                if descriptor.aiProvider == .deepSeek {
+                    if key == nil {
+                        aiService.clearCachedDeepSeekModels()
+                    } else {
+                        refreshDeepSeekModels()
+                    }
+                }
+                transcriptionModelManager.refreshAllAvailableModels()
+                NotificationCenter.default.post(name: .aiProviderKeyChanged, object: nil)
+            }
+        )
     }
 
-    private func loadSavedAPIKey() {
-        resetProviderState()
-        if descriptor.aiProvider == .deepSeek,
-            isConfigured,
-            aiService.availableModels(for: .deepSeek).isEmpty
-        {
-            refreshDeepSeekModels()
-        }
-    }
-
-    private func resetProviderState() {
-        activeDescriptorID = descriptor.id
-        verificationSucceeded = isConfigured
-        apiKey = ""
-        isVerifying = false
+    private func loadProvider() {
         isRefreshingOpenRouterModels = false
         isRefreshingDeepSeekModels = false
-        verificationMessage = nil
-        verificationDetailMessage = nil
-        isShowingRemoveAPIKeyConfirmation = false
+        if descriptor.aiProvider == .deepSeek, isConfigured, aiService.availableModels(for: .deepSeek).isEmpty {
+            refreshDeepSeekModels()
+        }
     }
 
     private func verificationModel(for provider: AIProvider) -> String {
@@ -620,102 +418,13 @@ struct ProviderDetailPanel: View {
         return models.first ?? selectedModel
     }
 
-    private func verifyAndSaveAPIKey() {
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else { return }
-
-        isVerifying = true
-        verificationMessage = nil
-        verificationDetailMessage = nil
-        let providerID = descriptor.id
-        let startedAt = Date()
-
-        Task {
-            let result = await runConnectionCheck(with: trimmedKey)
-            let elapsedMs = max(1, Int(Date().timeIntervalSince(startedAt) * 1000))
-
-            await MainActor.run {
-                guard activeDescriptorID == providerID else { return }
-
-                isVerifying = false
-                verificationSucceeded = result.isValid
-
-                if result.isValid {
-                    let keyToSave: String
-                    switch descriptor.cloudProvider?.modelProvider {
-                    case .doubao:
-                        keyToSave = DoubaoProvider.sanitizeAPIKey(trimmedKey)
-                    case .deepSeek:
-                        keyToSave = DeepSeekProvider.sanitizeAPIKey(trimmedKey)
-                    default:
-                        keyToSave = trimmedKey
-                    }
-                    APIKeyManager.shared.saveAPIKey(keyToSave, forProvider: descriptor.providerKey)
-                    if let provider = descriptor.aiProvider, aiService.selectedProvider == provider {
-                        aiService.apiKey = keyToSave
-                        aiService.isAPIKeyValid = true
-                    }
-                    if descriptor.aiProvider == .deepSeek {
-                        refreshDeepSeekModels()
-                    }
-                    apiKey = ""
-                    verificationMessage = "验证通过并已保存（\(elapsedMs) ms）"
-                    verificationDetailMessage = nil
-                    transcriptionModelManager.refreshAllAvailableModels()
-                    NotificationCenter.default.post(name: .aiProviderKeyChanged, object: nil)
-                } else {
-                    verificationMessage = String(
-                        localized: "Could not verify this API key. Check the key and try again.")
-                    verificationDetailMessage = result.errorMessage
-                }
-            }
+    private func runConnectionCheck(with key: String, route: DoubaoRecognitionRoute?) async -> (
+        isValid: Bool, errorMessage: String?
+    ) {
+        if let route, let doubao = descriptor.cloudProvider as? DoubaoProvider {
+            let result = await doubao.checkAPIKey(key, for: route)
+            return (result.route == route, result.errorMessage)
         }
-    }
-
-    private func testSavedAPIKey() {
-        guard let savedKey = APIKeyManager.shared.getAPIKey(forProvider: descriptor.providerKey) else {
-            verificationSucceeded = false
-            verificationMessage = "未找到已保存的 API 密钥，请重新输入。"
-            verificationDetailMessage = nil
-            return
-        }
-
-        let trimmedKey = savedKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedKey.isEmpty else {
-            verificationSucceeded = false
-            verificationMessage = "已保存的 API 密钥为空，请重新输入。"
-            verificationDetailMessage = nil
-            return
-        }
-
-        isVerifying = true
-        verificationMessage = nil
-        verificationDetailMessage = nil
-        let providerID = descriptor.id
-        let startedAt = Date()
-
-        Task {
-            let result = await runConnectionCheck(with: trimmedKey)
-            let elapsedMs = max(1, Int(Date().timeIntervalSince(startedAt) * 1000))
-
-            await MainActor.run {
-                guard activeDescriptorID == providerID else { return }
-
-                isVerifying = false
-                verificationSucceeded = result.isValid
-
-                if result.isValid {
-                    verificationMessage = "连接测试通过（\(elapsedMs) ms）"
-                    verificationDetailMessage = nil
-                } else {
-                    verificationMessage = "连接测试失败"
-                    verificationDetailMessage = result.errorMessage
-                }
-            }
-        }
-    }
-
-    private func runConnectionCheck(with key: String) async -> (isValid: Bool, errorMessage: String?) {
         if let cloudProvider = descriptor.cloudProvider {
             return await cloudProvider.verifyAPIKey(key)
         } else if let provider = descriptor.aiProvider {
@@ -727,19 +436,6 @@ struct ProviderDetailPanel: View {
         } else {
             return (false, String(localized: "Provider is not supported"))
         }
-    }
-
-    private func removeAPIKey() {
-        APIKeyManager.shared.deleteAPIKey(forProvider: descriptor.providerKey)
-        if descriptor.aiProvider == .deepSeek {
-            aiService.clearCachedDeepSeekModels()
-        }
-        apiKey = ""
-        verificationSucceeded = false
-        verificationMessage = nil
-        verificationDetailMessage = nil
-        transcriptionModelManager.refreshAllAvailableModels()
-        NotificationCenter.default.post(name: .aiProviderKeyChanged, object: nil)
     }
 
     private func refreshOpenRouterModels() {

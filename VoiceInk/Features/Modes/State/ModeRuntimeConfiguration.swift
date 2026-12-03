@@ -96,6 +96,9 @@ enum ModeRuntimeResolver {
         }) else {
             return .unavailable(mode: mode, model: model)
         }
+        if model.provider == .doubao, !mode.isRealtimeTranscriptionEnabled, !DoubaoRecognitionRoute.file.hasSavedKey {
+            return .unavailable(mode: mode, model: model)
+        }
 
         return .available(mode: mode, model: model)
     }

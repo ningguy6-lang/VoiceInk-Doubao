@@ -454,6 +454,15 @@ class FluidAudioModelManager: ObservableObject {
             .appendingPathComponent(Repo.parakeetUnified.folderName, isDirectory: true)
     }
 
+    nonisolated static var backupModelDirectories: [String: URL] {
+        var folders = modelVersionMap.mapValues { AsrModels.defaultCacheDirectory(for: $0) }
+        folders["parakeet-unified"] = parakeetUnifiedCacheDirectory()
+        folders["nemotron-latin"] = nemotronCacheDirectory(for: .latin)
+        folders["nemotron-multilingual"] = nemotronCacheDirectory(for: .multilingual)
+        folders["vad"] = fluidAudioModelsRootDirectory().appendingPathComponent(Repo.vad.folderName)
+        return folders
+    }
+
     // Matches the cache root used by FluidAudio's Unified managers.
     nonisolated private static func fluidAudioModelsRootDirectory() -> URL {
         let fileManager = FileManager.default

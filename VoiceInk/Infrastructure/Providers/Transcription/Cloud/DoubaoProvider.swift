@@ -5,6 +5,26 @@
 import Foundation
 import os
 
+enum DoubaoRecognitionRoute {
+    case file, streaming
+
+    var credentialProvider: String {
+        switch self {
+        case .file: return "Doubao" // Keep existing installations' shared key.
+        case .streaming: return "DoubaoStreaming"
+        }
+    }
+
+    var hasSavedKey: Bool {
+        APIKeyManager.shared.hasAPIKey(forProvider: credentialProvider)
+    }
+
+    func apiKey(using read: (String) -> String? = APIKeyManager.shared.getAPIKey(forProvider:)) -> String? {
+        if let key = read(credentialProvider) { return key }
+        return self == .streaming ? read(Self.file.credentialProvider) : nil
+    }
+}
+
 struct DoubaoProvider: CloudProvider {
     private static let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "DoubaoProvider")
     static let seedASRResourceID = "volc.seedasr.auc"
@@ -84,9 +104,14 @@ struct DoubaoProvider: CloudProvider {
     ]
 
     let modelProvider: ModelProvider = .doubao
-    let providerKey: String = "Doubao"
+    let providerKey = DoubaoRecognitionRoute.file.credentialProvider
     let languageCodes: [String]? = DoubaoProvider.supportedLanguageCodes
     let includesAutoDetect: Bool = true
+
+    func hasConfiguredKey(for modelName: String?) -> Bool {
+        DoubaoRecognitionRoute.file.hasSavedKey
+            || ((modelName == nil || modelName == Self.seedASRResourceID) && DoubaoRecognitionRoute.streaming.hasSavedKey)
+    }
 
     var models: [CloudModel] {
         [
@@ -161,19 +186,39 @@ struct DoubaoProvider: CloudProvider {
     }
 
     func verifyAPIKey(_ key: String) async -> (isValid: Bool, errorMessage: String?) {
+        let result = await checkAPIKey(key)
+        return (result.route != nil, result.errorMessage)
+    }
+
+    /// With no route selected (onboarding), save the key in the slot whose endpoint accepted it.
+    func checkAPIKey(_ key: String, for route: DoubaoRecognitionRoute? = nil) async -> (
+        route: DoubaoRecognitionRoute?, errorMessage: String?
+    ) {
         let sanitizedKey = Self.sanitizeAPIKey(key)
         guard !sanitizedKey.isEmpty else {
-            return (false, String(localized: "API key cannot be empty."))
+            return (nil, String(localized: "API key cannot be empty."))
         }
         guard Self.isValidHeaderValue(sanitizedKey) else {
             return (
-                false,
+                nil,
                 "API Key 格式无效（包含空格、换行或非 ASCII 字符），请只粘贴纯 x-api-key 字符串。"
             )
         }
 
-        let session = Self.sharedSession
+        if route != .streaming {
+            let file = await checkFileAPIKey(sanitizedKey)
+            if file.isValid { return (.file, nil) }
+            if route == .file { return (nil, file.errorMessage) }
+        }
 
+        let stream = await DoubaoStreamingProvider.probeStreamingAuth(
+            apiKey: sanitizedKey, resourceID: Self.streamingResourceID
+        )
+        return (stream.isValid ? .streaming : nil, stream.errorMessage)
+    }
+
+    private func checkFileAPIKey(_ sanitizedKey: String) async -> (isValid: Bool, errorMessage: String?) {
+        let session = Self.sharedSession
         let seedProbe = await probeEndpoint(
             session: session,
             url: Self.queryURL,
@@ -197,17 +242,6 @@ struct DoubaoProvider: CloudProvider {
             )
             if flashProbe.isValid {
                 return (true, nil)
-            }
-
-            // If the account only enabled Streaming SAUC, verify against the WebSocket handshake too.
-            if !flashProbe.isNetworkError {
-                let streamingProbe = await DoubaoStreamingProvider.probeStreamingAuth(
-                    apiKey: sanitizedKey,
-                    resourceID: Self.streamingResourceID
-                )
-                if streamingProbe.isValid {
-                    return (true, nil)
-                }
             }
         }
 
