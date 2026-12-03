@@ -181,11 +181,16 @@ class TranscriptionPipeline {
                 let isVoiceCommandMode =
                     resolvedOutputConfiguration.outputMode == .voiceCommand
                     && resolvedEnhancementConfiguration?.isEnabled == true
+                let isTranslationMode =
+                    resolvedEnhancementConfiguration?.isEnabled == true
+                    && resolvedEnhancementConfiguration?.targetTranslationLanguage?
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
                 let isSkipShortEnhancementEnabled = UserDefaults.standard.bool(forKey: "SkipShortEnhancement")
                 let savedThreshold = UserDefaults.standard.integer(forKey: "ShortEnhancementWordThreshold")
                 let shortEnhancementWordThreshold = savedThreshold > 0 ? savedThreshold : 3
                 let shouldSkipEnhancement =
-                    !shouldRespondInRecorder && !isVoiceCommandMode && isSkipShortEnhancementEnabled
+                    !shouldRespondInRecorder && !isVoiceCommandMode && !isTranslationMode
+                    && isSkipShortEnhancementEnabled
                     && WordCounter.count(in: text) <= shortEnhancementWordThreshold
 
                 if let enhancementService,

@@ -51,7 +51,11 @@ class Recorder: NSObject, ObservableObject {
     }
 
     func startRecording(toOutputFile url: URL) async throws {
-        let resolution = deviceManager.resolveCurrentRecordingDevice()
+        var resolution = deviceManager.resolveCurrentRecordingDevice()
+        if resolution.deviceID == nil {
+            deviceManager.refreshAvailableDevicesSynchronously()
+            resolution = deviceManager.resolveCurrentRecordingDevice()
+        }
         guard var deviceID = resolution.deviceID else {
             onAudioChunk = nil
             throw RecorderError.noUsableMicrophone(
@@ -78,18 +82,48 @@ class Recorder: NSObject, ObservableObject {
         do {
             do {
                 try await startHardwareRecording(coreAudioRecorder, to: url, deviceID: deviceID)
-            } catch {
-                let retryResolution = deviceManager.resolveCurrentRecordingDevice(excluding: deviceID)
-                guard deviceManager.isClamshellClosed,
-                    deviceManager.isInternalMicrophone(deviceID),
-                    let fallbackDeviceID = retryResolution.deviceID
-                else {
-                    throw error
+            } catch let initialError {
+                let isClosedLidInternalMic = deviceManager.isClamshellClosed
+                    && deviceManager.isInternalMicrophone(deviceID)
+                let isAudioSystemStopped = (initialError as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError
+
+                var recovered = false
+                if !isClosedLidInternalMic && !isAudioSystemStopped {
+                    // Bluetooth HFP microphones (e.g., earbuds waking from idle) can transiently fail StartIO once.
+                    logger.warning(
+                        "Primary audio start failed on deviceID=\(deviceID, privacy: .public), retrying once after fresh AUHAL setup: \(initialError, privacy: .public)"
+                    )
+                    await withCheckedContinuation { continuation in
+                        audioSetupQueue.async {
+                            coreAudioRecorder.invalidatePreparation()
+                            continuation.resume()
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    deviceManager.refreshAvailableDevicesSynchronously()
+                    if deviceManager.isDeviceUsableForRecording(deviceID) {
+                        if (try? await startHardwareRecording(coreAudioRecorder, to: url, deviceID: deviceID)) != nil {
+                            recovered = true
+                        }
+                    }
                 }
 
-                deviceID = fallbackDeviceID
-                deviceManager.beginRecordingSetup(deviceID: fallbackDeviceID)
-                try await startHardwareRecording(coreAudioRecorder, to: url, deviceID: fallbackDeviceID)
+                if !recovered {
+                    deviceManager.refreshAvailableDevicesSynchronously()
+                    let retryResolution = deviceManager.resolveCurrentRecordingDevice(excluding: deviceID)
+                    guard !isAudioSystemStopped,
+                        let fallbackDeviceID = retryResolution.deviceID
+                    else {
+                        throw initialError
+                    }
+
+                    logger.notice(
+                        "Falling back from unavailable deviceID=\(deviceID, privacy: .public) to fallbackDeviceID=\(fallbackDeviceID, privacy: .public)"
+                    )
+                    deviceID = fallbackDeviceID
+                    deviceManager.beginRecordingSetup(deviceID: fallbackDeviceID)
+                    try await startHardwareRecording(coreAudioRecorder, to: url, deviceID: fallbackDeviceID)
+                }
             }
 
             deviceManager.recordingDidStart(deviceID: deviceID)

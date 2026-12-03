@@ -82,7 +82,14 @@ class TranscriptionServiceRegistry {
 
     /// Whether the resolved transcription configuration should use real-time transcription.
     func shouldUseRealtimeTranscription(for configuration: TranscriptionRuntimeConfiguration) -> Bool {
-        configuration.isRealtimeEnabled
+        guard configuration.isRealtimeEnabled else { return false }
+        if configuration.model.provider == .doubao,
+            DoubaoRecognitionRoute.file.hasSavedKey,
+            DoubaoStreamingProvider.isKnownUnauthorizedForCurrentConfig()
+        {
+            return false
+        }
+        return true
     }
 
     func cleanup() async {

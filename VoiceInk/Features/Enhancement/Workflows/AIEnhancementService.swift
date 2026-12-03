@@ -75,21 +75,31 @@ class AIEnhancementService: ObservableObject {
     }
 
     @discardableResult
-    func ensureVoiceCommandPrompt() -> CustomPrompt {
-        if let existing = customPrompts.first(where: { $0.id == PromptTemplates.voiceCommandPromptId }) {
+    func ensureTemplatePrompt(id: UUID) -> CustomPrompt? {
+        if let existing = customPrompts.first(where: { $0.id == id }) {
             return existing
         }
-        let template =
-            PromptTemplates.all.first(where: { $0.id == PromptTemplates.voiceCommandPromptId })?
-            .toCustomPrompt(id: PromptTemplates.voiceCommandPromptId)
-            ?? CustomPrompt(
-                id: PromptTemplates.voiceCommandPromptId,
-                title: "Voice Command",
-                promptText: "",
-                useSystemInstructions: false
-            )
-        customPrompts.append(template)
-        return template
+        guard let template = PromptTemplates.all.first(where: { $0.id == id }) else {
+            return nil
+        }
+        let prompt = template.toCustomPrompt(id: template.id)
+        customPrompts.append(prompt)
+        return prompt
+    }
+
+    @discardableResult
+    func ensureVoiceCommandPrompt() -> CustomPrompt {
+        if let prompt = ensureTemplatePrompt(id: PromptTemplates.voiceCommandPromptId) {
+            return prompt
+        }
+        let fallback = CustomPrompt(
+            id: PromptTemplates.voiceCommandPromptId,
+            title: "Voice Command",
+            promptText: "",
+            useSystemInstructions: false
+        )
+        customPrompts.append(fallback)
+        return fallback
     }
 
     func isConfigured(for configuration: EnhancementRuntimeConfiguration) -> Bool {
@@ -182,7 +192,33 @@ class AIEnhancementService: ObservableObject {
                 ""
             }
 
-        return [prompt.finalPromptText, customVocabularySection, contextSection]
+        var resolvedPromptText = prompt.finalPromptText
+        if let rawTargetLanguage = configuration.targetTranslationLanguage?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawTargetLanguage.isEmpty
+        {
+            let targetLanguageName = TranslationTargetLanguage.resolvedPromptName(for: rawTargetLanguage)
+            if resolvedPromptText.contains("{{TARGET_LANGUAGE}}") {
+                resolvedPromptText = resolvedPromptText.replacingOccurrences(
+                    of: "{{TARGET_LANGUAGE}}",
+                    with: targetLanguageName
+                )
+            } else {
+                resolvedPromptText += """
+
+                    <TARGET_LANGUAGE>
+                    Translate and output the final text strictly in \(targetLanguageName), with no commentary or wrappers.
+                    </TARGET_LANGUAGE>
+                    """
+            }
+        } else if resolvedPromptText.contains("{{TARGET_LANGUAGE}}") {
+            resolvedPromptText = resolvedPromptText.replacingOccurrences(
+                of: "{{TARGET_LANGUAGE}}",
+                with: TranslationTargetLanguage.english.promptLanguageName
+            )
+        }
+
+        return [resolvedPromptText, customVocabularySection, contextSection]
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
     }

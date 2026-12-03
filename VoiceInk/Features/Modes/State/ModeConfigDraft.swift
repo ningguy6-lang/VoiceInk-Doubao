@@ -20,6 +20,7 @@ struct ModeConfigDraft {
     var useScreenCapture: Bool
     var selectedAIProvider: String?
     var selectedAIModel: String?
+    var targetTranslationLanguage: String?
     var outputMode: ModeOutputMode
     var autoSendKey: FinishAndSendKey
     var customCommand: String
@@ -28,10 +29,31 @@ struct ModeConfigDraft {
 
     private var sourceConfig: ModeConfig?
 
+    var workflowKind: ModeWorkflowKind {
+        switch outputMode {
+        case .voiceCommand:
+            return .voiceCommand
+        case .respond:
+            return .aiRespond
+        case .customCommand:
+            return .customScript
+        case .paste:
+            guard isAIEnhancementEnabled else { return .dictation }
+            if let lang = targetTranslationLanguage?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
+                return .aiTranslate
+            }
+            if selectedPromptId == PromptTemplates.translatePromptId {
+                return .aiTranslate
+            }
+            return .aiRewrite
+        }
+    }
+
     init(mode: ConfigurationMode, modeManager: ModeManager) {
         switch mode {
         case .add:
             let inheritedConfig = modeManager.currentEffectiveConfiguration
+            let inheritedModelName = inheritedConfig?.selectedTranscriptionModelName
 
             id = UUID()
             name = ""
@@ -42,19 +64,57 @@ struct ModeConfigDraft {
             triggerWords = []
             isAIEnhancementEnabled = false
             selectedPromptId = inheritedConfig?.selectedPrompt.flatMap { UUID(uuidString: $0) }
-            selectedTranscriptionModelName = inheritedConfig?.selectedTranscriptionModelName
-            isRealtimeTranscriptionEnabled = true
+            selectedTranscriptionModelName = inheritedModelName
+            isRealtimeTranscriptionEnabled = Self.defaultRealtimeEnabled(
+                forModelName: inheritedModelName,
+                inheritedValue: inheritedConfig?.isRealtimeTranscriptionEnabled
+            )
             selectedLanguage = inheritedConfig?.selectedLanguage
             zoomTextPolishingEnabled = false
             isTextFormattingEnabled = true
             useClipboardContext = false
             useSelectedTextContext = false
-            useScreenCapture = true
+            useScreenCapture = false
             selectedAIProvider = inheritedConfig?.selectedAIProvider
             selectedAIModel = inheritedConfig?.selectedAIModel
+            targetTranslationLanguage = nil
             outputMode = .paste
             autoSendKey = .none
-            customCommand = inheritedConfig?.customCommand?.command ?? ""
+            customCommand = ""
+            isDefault = false
+            isTranscriptionFormattingExpanded = false
+            sourceConfig = nil
+
+        case .addFromBlueprint(let blueprint):
+            let inheritedConfig = modeManager.currentEffectiveConfiguration
+            let inheritedModelName = inheritedConfig?.selectedTranscriptionModelName
+
+            id = UUID()
+            name = Self.uniqueModeName(base: blueprint.defaultName, existing: modeManager.configurations.map(\.name))
+            icon = blueprint.icon
+            appConfigs = []
+            websiteConfigs = []
+            triggerGroups = []
+            triggerWords = []
+            isAIEnhancementEnabled = blueprint.usesAI
+            selectedPromptId = blueprint.promptId
+            selectedTranscriptionModelName = inheritedModelName
+            isRealtimeTranscriptionEnabled = Self.defaultRealtimeEnabled(
+                forModelName: inheritedModelName,
+                inheritedValue: inheritedConfig?.isRealtimeTranscriptionEnabled
+            )
+            selectedLanguage = inheritedConfig?.selectedLanguage ?? "auto"
+            zoomTextPolishingEnabled = false
+            isTextFormattingEnabled = blueprint == .aiPolish
+            useClipboardContext = false
+            useSelectedTextContext = blueprint == .aiPolish || blueprint == .voiceCommand
+            useScreenCapture = false
+            selectedAIProvider = inheritedConfig?.selectedAIProvider
+            selectedAIModel = inheritedConfig?.selectedAIModel
+            targetTranslationLanguage = blueprint.targetTranslationLanguage
+            outputMode = blueprint.outputMode
+            autoSendKey = .none
+            customCommand = blueprint.defaultCustomCommand
             isDefault = false
             isTranscriptionFormattingExpanded = false
             sourceConfig = nil
@@ -80,6 +140,7 @@ struct ModeConfigDraft {
             useScreenCapture = latestConfig.useScreenCapture
             selectedAIProvider = latestConfig.selectedAIProvider
             selectedAIModel = latestConfig.selectedAIModel
+            targetTranslationLanguage = latestConfig.targetTranslationLanguage
             outputMode = latestConfig.outputMode
             autoSendKey = latestConfig.autoSendKey
             customCommand = latestConfig.customCommand?.command ?? ""
@@ -89,17 +150,40 @@ struct ModeConfigDraft {
         }
     }
 
+    private static func defaultRealtimeEnabled(forModelName modelName: String?, inheritedValue: Bool?) -> Bool {
+        if modelName == DoubaoProvider.seedASRResourceID {
+            return DoubaoRecognitionRoute.streaming.hasSavedKey
+        }
+        return inheritedValue ?? true
+    }
+
+    private static func uniqueModeName(base: String, existing: [String]) -> String {
+        let nameSet = Set(existing)
+        guard nameSet.contains(base) else { return base }
+        var index = 2
+        while nameSet.contains("\(base) \(index)") {
+            index += 1
+        }
+        return "\(base) \(index)"
+    }
+
     var canSave: Bool {
-        !name.isEmpty
+        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     mutating func applyAddModeDefaults(snapshot: ModeFormWarmupSnapshot) {
         let connectedProviders = snapshot.connectedAIProviders
+        let preferredProviders =
+            workflowKind.requiresGeneralLLM
+            ? connectedProviders.filter { $0 != .voiceInkRefine }
+            : connectedProviders
+        let candidatePool = preferredProviders.isEmpty ? connectedProviders : preferredProviders
+
         let inheritedProvider = selectedAIProvider.flatMap(AIProvider.init(rawValue:))
         let provider =
             inheritedProvider.flatMap { provider in
-                connectedProviders.contains(provider) ? provider : nil
-            } ?? connectedProviders.first
+                candidatePool.contains(provider) ? provider : nil
+            } ?? candidatePool.first
 
         selectedAIProvider = provider?.rawValue
         guard let provider, provider != .localCLI else {
@@ -130,7 +214,14 @@ struct ModeConfigDraft {
             return
         }
 
-        selectedTranscriptionModelName = snapshot.usableTranscriptionModels.first?.selectionKey
+        let fallback = snapshot.usableTranscriptionModels.first
+        selectedTranscriptionModelName = fallback?.selectionKey
+        if let fallback {
+            isRealtimeTranscriptionEnabled = Self.defaultRealtimeEnabled(
+                forModelName: fallback.name,
+                inheritedValue: TranscriptionRealtimeSupport.isAvailable(for: fallback)
+            )
+        }
     }
 
     mutating func ensurePromptSelection(firstPromptId: UUID?) {
@@ -151,11 +242,7 @@ struct ModeConfigDraft {
         )
     }
 
-    mutating func applyOutputRules(canRespond: Bool) {
-        if (outputMode == .respond || outputMode == .voiceCommand) && !canRespond {
-            outputMode = .paste
-        }
-
+    mutating func applyOutputInvariants() {
         if outputMode != .paste {
             autoSendKey = .none
         }
@@ -163,18 +250,26 @@ struct ModeConfigDraft {
         if outputMode == .respond || outputMode == .voiceCommand {
             isDefault = false
         }
+
+        if outputMode != .paste || !isAIEnhancementEnabled {
+            targetTranslationLanguage = nil
+        }
     }
 
     func makeConfig(mode: ConfigurationMode) -> ModeConfig {
         let savedAutoSendKey: FinishAndSendKey = outputMode == .paste ? autoSendKey : .none
         let savedIsDefault = (outputMode == .respond || outputMode == .voiceCommand) ? false : isDefault
         let savedCustomCommand = makeCustomCommand()
+        let savedTargetLanguage: String? =
+            (outputMode == .paste && isAIEnhancementEnabled)
+            ? targetTranslationLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
 
         switch mode {
-        case .add:
+        case .add, .addFromBlueprint:
             return ModeConfig(
                 id: id,
-                name: name,
+                name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 icon: icon,
                 appConfigs: appConfigs.isEmpty ? nil : appConfigs,
                 urlConfigs: websiteConfigs.isEmpty ? nil : websiteConfigs,
@@ -192,6 +287,7 @@ struct ModeConfigDraft {
                 isTextFormattingEnabled: isTextFormattingEnabled,
                 selectedAIProvider: selectedAIProvider,
                 selectedAIModel: selectedAIModel,
+                targetTranslationLanguage: savedTargetLanguage?.isEmpty == true ? nil : savedTargetLanguage,
                 outputMode: outputMode,
                 autoSendKey: savedAutoSendKey,
                 customCommand: savedCustomCommand,
@@ -200,7 +296,7 @@ struct ModeConfigDraft {
 
         case .edit(let config):
             var updatedConfig = sourceConfig ?? config
-            updatedConfig.name = name
+            updatedConfig.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             updatedConfig.icon = icon
             updatedConfig.appConfigs = appConfigs.isEmpty ? nil : appConfigs
             updatedConfig.urlConfigs = websiteConfigs.isEmpty ? nil : websiteConfigs
@@ -218,6 +314,7 @@ struct ModeConfigDraft {
             updatedConfig.useScreenCapture = useScreenCapture
             updatedConfig.selectedAIProvider = selectedAIProvider
             updatedConfig.selectedAIModel = selectedAIModel
+            updatedConfig.targetTranslationLanguage = savedTargetLanguage?.isEmpty == true ? nil : savedTargetLanguage
             updatedConfig.outputMode = outputMode
             updatedConfig.autoSendKey = savedAutoSendKey
             updatedConfig.customCommand = savedCustomCommand

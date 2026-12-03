@@ -4,9 +4,17 @@ import UniformTypeIdentifiers
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     weak var menuBarManager: MenuBarManager?
+    private let automaticTerminationReason = "VoiceInk keeps global shortcuts and menu bar dictation active in the background"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ProcessInfo.processInfo.disableAutomaticTermination(automaticTerminationReason)
+        ProcessInfo.processInfo.disableSuddenTermination()
         menuBarManager?.applyActivationPolicy()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        ProcessInfo.processInfo.enableSuddenTermination()
+        ProcessInfo.processInfo.enableAutomaticTermination(automaticTerminationReason)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

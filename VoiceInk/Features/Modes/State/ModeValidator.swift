@@ -5,6 +5,7 @@ enum ModeValidationError: Error, Identifiable {
     case emptyName
     case missingTranscriptionModel
     case missingEnhancementModel
+    case missingAIProviderForWorkflow(String)
     case emptyCustomCommand
     case duplicateName(String)
     case duplicateAppTrigger(String, String)  // (app name, existing mode name)
@@ -15,6 +16,7 @@ enum ModeValidationError: Error, Identifiable {
         case .emptyName: return "emptyName"
         case .missingTranscriptionModel: return "missingTranscriptionModel"
         case .missingEnhancementModel: return "missingEnhancementModel"
+        case .missingAIProviderForWorkflow: return "missingAIProviderForWorkflow"
         case .emptyCustomCommand: return "emptyCustomCommand"
         case .duplicateName: return "duplicateName"
         case .duplicateAppTrigger: return "duplicateAppTrigger"
@@ -30,6 +32,8 @@ enum ModeValidationError: Error, Identifiable {
             return String(localized: "A transcription model must be selected.")
         case .missingEnhancementModel:
             return String(localized: "Enter a model ID for AI enhancement.")
+        case .missingAIProviderForWorkflow(let workflowTitle):
+            return "「\(workflowTitle)」需要先在「AI 模型」页面连接通用大语言模型（如 DeepSeek、OpenAI、Gemini、Ollama 等）。"
         case .emptyCustomCommand:
             return String(localized: "Custom command cannot be empty.")
         case .duplicateName(let name):
@@ -60,7 +64,11 @@ struct ModeValidator {
         self.modeManager = modeManager
     }
 
-    func validateForSave(config: ModeConfig, mode: ConfigurationMode) -> [ModeValidationError] {
+    func validateForSave(
+        config: ModeConfig,
+        mode: ConfigurationMode,
+        connectedAIProviders: [AIProvider]? = nil
+    ) -> [ModeValidationError] {
         var errors: [ModeValidationError] = []
 
         if config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -69,6 +77,19 @@ struct ModeValidator {
 
         if config.selectedTranscriptionModelName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
             errors.append(.missingTranscriptionModel)
+        }
+
+        let workflow = config.workflowKind
+        if let connectedAIProviders, workflow.requiresAI {
+            let resolvedProvider = config.selectedAIProvider.flatMap(AIProvider.init(rawValue:))
+                ?? connectedAIProviders.first
+            let isProviderConnected = resolvedProvider.map { connectedAIProviders.contains($0) } ?? false
+            let hasGeneralLLM = !connectedAIProviders.filter { $0 != .voiceInkRefine }.isEmpty
+            if !isProviderConnected
+                || (workflow.requiresGeneralLLM && (!hasGeneralLLM || resolvedProvider == .voiceInkRefine))
+            {
+                errors.append(.missingAIProviderForWorkflow(workflow.title))
+            }
         }
 
         if config.isAIEnhancementEnabled,

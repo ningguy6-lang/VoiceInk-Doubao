@@ -245,6 +245,51 @@ struct ConfigurationRow: View {
         .disabled(config.isDefault)
     }
 
+    private var workflowBadgeTitle: String {
+        switch config.workflowKind {
+        case .dictation:
+            return ""
+        case .aiTranslate:
+            let target = config.targetTranslationLanguage
+                .map(TranslationTargetLanguage.badgeName(for:))
+                ?? TranslationTargetLanguage.english.shortBadgeName
+            return "翻译 → \(target)"
+        case .voiceCommand:
+            return "语音指令"
+        case .aiRespond:
+            return "AI 问答"
+        case .customScript:
+            return config.isAIEnhancementEnabled ? "AI + 脚本" : "本地脚本"
+        case .aiRewrite:
+            if config.selectedAIProvider == AIProvider.voiceInkRefine.rawValue {
+                return VoiceInkRefineService.providerName
+            }
+            return selectedPrompt?.title ?? "AI 处理"
+        }
+    }
+
+    private var workflowBadge: some View {
+        let workflow = config.workflowKind
+        return HStack(spacing: 4) {
+            Image(systemName: workflow.iconName)
+                .font(.system(size: 10, weight: .semibold))
+            Text(workflowBadgeTitle)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(workflow.tintColor)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(
+            Capsule()
+                .fill(workflow.tintColor.opacity(0.12))
+        )
+        .overlay(
+            Capsule()
+                .stroke(workflow.tintColor.opacity(0.32), lineWidth: 0.5)
+        )
+    }
+
     private var editModeButton: some View {
         Button {
             onEditConfig(config)
@@ -413,23 +458,8 @@ struct ConfigurationRow: View {
                     )
                 }
 
-                if config.outputMode != .paste {
-                    HStack(spacing: 4) {
-                        Image(systemName: config.outputMode.iconName)
-                            .font(.system(size: 10))
-                        Text(config.outputMode.displayName)
-                            .font(.caption)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(AppTheme.Surface.control)
-                    )
-                    .overlay(
-                        Capsule()
-                            .stroke(AppTheme.Border.control, lineWidth: 0.5)
-                    )
+                if config.workflowKind != .dictation {
+                    workflowBadge
                 }
 
                 if config.outputMode == .paste && config.autoSendKey.isEnabled {
@@ -437,28 +467,6 @@ struct ConfigurationRow: View {
                         Image(systemName: "keyboard")
                             .font(.system(size: 10))
                         Text(config.autoSendKey.displayName)
-                            .font(.caption)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(AppTheme.Surface.control)
-                    )
-                    .overlay(
-                        Capsule()
-                            .stroke(AppTheme.Border.control, lineWidth: 0.5)
-                    )
-                }
-                if config.isAIEnhancementEnabled {
-                    HStack(spacing: 4) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10))
-                        Text(
-                            config.selectedAIProvider == AIProvider.voiceInkRefine.rawValue
-                                ? VoiceInkRefineService.providerName
-                                : selectedPrompt?.title ?? "AI"
-                        )
                             .font(.caption)
                     }
                     .padding(.horizontal, 6)

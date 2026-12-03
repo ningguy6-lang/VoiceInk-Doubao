@@ -33,9 +33,32 @@ struct EnhancementRuntimeConfiguration {
     let prompt: CustomPrompt?
     let provider: AIProvider?
     let modelName: String?
+    let targetTranslationLanguage: String?
     let useClipboardContext: Bool
     let useSelectedTextContext: Bool
     let useScreenCaptureContext: Bool
+
+    init(
+        mode: ModeConfig?,
+        isEnabled: Bool,
+        prompt: CustomPrompt?,
+        provider: AIProvider?,
+        modelName: String?,
+        targetTranslationLanguage: String? = nil,
+        useClipboardContext: Bool,
+        useSelectedTextContext: Bool,
+        useScreenCaptureContext: Bool
+    ) {
+        self.mode = mode
+        self.isEnabled = isEnabled
+        self.prompt = prompt
+        self.provider = provider
+        self.modelName = modelName
+        self.targetTranslationLanguage = targetTranslationLanguage
+        self.useClipboardContext = useClipboardContext
+        self.useSelectedTextContext = useSelectedTextContext
+        self.useScreenCaptureContext = useScreenCaptureContext
+    }
 
     func replacingPrompt(_ prompt: CustomPrompt) -> EnhancementRuntimeConfiguration {
         EnhancementRuntimeConfiguration(
@@ -44,6 +67,7 @@ struct EnhancementRuntimeConfiguration {
             prompt: prompt,
             provider: provider,
             modelName: modelName,
+            targetTranslationLanguage: targetTranslationLanguage,
             useClipboardContext: useClipboardContext,
             useSelectedTextContext: useSelectedTextContext,
             useScreenCaptureContext: useScreenCaptureContext
@@ -178,6 +202,7 @@ enum ModeRuntimeResolver {
             prompt: prompt,
             provider: provider,
             modelName: modelName,
+            targetTranslationLanguage: provider == .voiceInkRefine ? nil : mode?.targetTranslationLanguage,
             useClipboardContext: provider == .voiceInkRefine ? false : mode?.useClipboardContext ?? false,
             useSelectedTextContext: provider == .voiceInkRefine ? false : mode?.useSelectedTextContext ?? true,
             useScreenCaptureContext: provider == .voiceInkRefine ? false : mode?.useScreenCapture ?? false

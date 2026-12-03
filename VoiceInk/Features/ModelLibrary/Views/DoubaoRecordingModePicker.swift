@@ -51,6 +51,13 @@ struct DoubaoRecordingModePicker: View {
                         Text("请在下方添加文件识别密钥。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    } else if mode.doubaoRecordingRoute == .streaming
+                        && DoubaoStreamingProvider.isKnownUnauthorizedForCurrentConfig()
+                    {
+                        Text("当前密钥暂无此流式资源权限（HTTP 403），已自动直连文件识别以避免每次录音等待；可在下方配置流式密钥或切换资源 ID 后测试。")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             } else {

@@ -168,8 +168,8 @@ final class VoiceCommandConfirmationController {
         newPanel.hidesOnDeactivate = false
         newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         newPanel.isReleasedWhenClosed = false
-        newPanel.setContentSize(NSSize(width: 560, height: 470))
-        newPanel.minSize = NSSize(width: 480, height: 380)
+        newPanel.setContentSize(NSSize(width: 580, height: 490))
+        newPanel.minSize = NSSize(width: 500, height: 400)
 
         self.panel = newPanel
         return newPanel
@@ -201,20 +201,26 @@ private struct VoiceCommandConfirmationView: View {
     private var riskColor: Color {
         switch assessment.level {
         case .low:
-            return .green
+            return AppTheme.Status.positive
         case .medium:
-            return .orange
+            return AppTheme.Status.warningStrong
         case .high:
-            return .red
+            return AppTheme.Status.error
         }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 0) {
             headerSection
+                .padding(.horizontal, 20)
+                .padding(.top, 28)
+                .padding(.bottom, 14)
+
+            Divider()
+                .opacity(0.55)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     if !viewModel.spokenTranscript.isEmpty {
                         spokenTranscriptCard
                     }
@@ -227,39 +233,43 @@ private struct VoiceCommandConfirmationView: View {
                         executionResultSection
                     }
                 }
+                .padding(20)
             }
 
             Divider()
+                .opacity(0.55)
 
             footerButtons
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
         }
-        .padding(18)
-        .frame(minWidth: 480, minHeight: 380)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 500, minHeight: 400)
+        .background(AppTheme.Surface.window)
     }
 
     private var headerSection: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: "terminal.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
+                .frame(width: 34, height: 34)
                 .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(assessment.level == .high ? Color.red : Color.accentColor)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(assessment.level == .high ? AppTheme.Status.error : ModeWorkflowKind.voiceCommand.tintColor)
                 )
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("语音指令确认")
-                    .font(.headline)
-                Text("请确认下方命令无误后再执行")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text("确认命令内容与风险评估后再在本机执行")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
             Spacer()
 
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Circle()
                     .fill(riskColor)
                     .frame(width: 7, height: 7)
@@ -268,24 +278,24 @@ private struct VoiceCommandConfirmationView: View {
                     .foregroundStyle(riskColor)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
             .background(
                 Capsule()
                     .fill(riskColor.opacity(0.12))
             )
             .overlay(
                 Capsule()
-                    .stroke(riskColor.opacity(0.35), lineWidth: 1)
+                    .strokeBorder(riskColor.opacity(0.35), lineWidth: 1)
             )
         }
-        .padding(.top, 8)
     }
 
     private var spokenTranscriptCard: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("语音转写原文")
+        VStack(alignment: .leading, spacing: 5) {
+            Label("语音转写原文", systemImage: "waveform")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
+
             Text(viewModel.spokenTranscript)
                 .font(.system(size: 12.5))
                 .foregroundStyle(.primary)
@@ -293,19 +303,23 @@ private struct VoiceCommandConfirmationView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
+        .padding(12)
         .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(nsColor: .controlBackgroundColor))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(AppTheme.Surface.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(AppTheme.Border.subtle, lineWidth: 0.75)
         )
     }
 
     private var summaryAndRiskSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: .top, spacing: 7) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AppTheme.Accent.primary)
                     .padding(.top, 2)
                 Text(viewModel.summary)
                     .font(.system(size: 13, weight: .medium))
@@ -314,13 +328,17 @@ private struct VoiceCommandConfirmationView: View {
             }
 
             if !assessment.reasons.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     ForEach(assessment.reasons, id: \.self) { reason in
                         HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: assessment.level == .high ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(riskColor)
-                                .padding(.top, 2)
+                            Image(
+                                systemName: assessment.level == .high
+                                    ? "exclamationmark.triangle.fill"
+                                    : "info.circle.fill"
+                            )
+                            .font(.system(size: 11))
+                            .foregroundStyle(riskColor)
+                            .padding(.top, 2)
                             Text(reason)
                                 .font(.caption)
                                 .foregroundStyle(.primary)
@@ -329,23 +347,23 @@ private struct VoiceCommandConfirmationView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(9)
+                .padding(10)
                 .background(
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(riskColor.opacity(0.08))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(riskColor.opacity(0.09))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7)
-                        .stroke(riskColor.opacity(0.28), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(riskColor.opacity(0.30), lineWidth: 0.75)
                 )
             }
         }
     }
 
     private var commandEditorSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("待执行命令（可先编辑）")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("待执行命令（可直接编辑）")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
 
@@ -363,23 +381,23 @@ private struct VoiceCommandConfirmationView: View {
                 .disabled(viewModel.isRunning)
             }
 
-            TextEditor(text: $viewModel.command)
-                .font(.system(size: 12.5, design: .monospaced))
-                .frame(minHeight: 96, maxHeight: 160)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .background(Color(nsColor: .textBackgroundColor))
-                .clipShape(RoundedRectangle(cornerRadius: 7))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7)
-                        .stroke(Color.secondary.opacity(0.3), lineWidth: 1)
-                )
-                .disabled(viewModel.isRunning)
+            PlainCodeTextEditor(
+                text: $viewModel.command,
+                fontSize: 12.5,
+                isEditable: !viewModel.isRunning
+            )
+            .frame(minHeight: 104, maxHeight: 165)
+            .background(AppTheme.Surface.control)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(AppTheme.Border.control.opacity(0.55), lineWidth: 1)
+            )
 
             if viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("AI 未生成可执行命令，你可以手动填写后再执行，或直接取消。")
+                Text("AI 未生成可执行命令，你可以手动填写后再执行，或按 Esc 取消。")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(AppTheme.Status.warningStrong)
             }
         }
     }
@@ -394,29 +412,29 @@ private struct VoiceCommandConfirmationView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                .padding(10)
+                .padding(11)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color(nsColor: .controlBackgroundColor))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(AppTheme.Surface.card)
                 )
             } else if let result = viewModel.executionResult {
                 HStack(spacing: 8) {
                     Image(systemName: result.succeeded ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                        .foregroundStyle(result.succeeded ? .green : .red)
+                        .foregroundStyle(result.succeeded ? AppTheme.Status.positive : AppTheme.Status.error)
 
                     if result.timedOut {
                         Text("执行超时（已自动终止）")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(AppTheme.Status.error)
                     } else if result.succeeded {
                         Text(String(format: "执行成功 · %.2fs", result.duration))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.green)
+                            .foregroundStyle(AppTheme.Status.positive)
                     } else {
                         Text(String(format: "执行失败（退出码 %d · %.2fs）", result.status, result.duration))
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.red)
+                            .foregroundStyle(AppTheme.Status.error)
                     }
 
                     Spacer()
@@ -443,17 +461,17 @@ private struct VoiceCommandConfirmationView: View {
                     ScrollView {
                         Text(output)
                             .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(result.succeeded ? Color.primary : Color.red)
+                            .foregroundStyle(result.succeeded ? Color.primary : AppTheme.Status.error)
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxHeight: 130)
-                    .padding(8)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .padding(10)
+                    .background(AppTheme.Surface.control)
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 7)
-                            .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(AppTheme.Border.control.opacity(0.45), lineWidth: 1)
                     )
                 }
             }
@@ -462,31 +480,36 @@ private struct VoiceCommandConfirmationView: View {
 
     private var footerButtons: some View {
         HStack(spacing: 10) {
-            Button("取消") {
+            AppActionButton("取消") {
                 onDismiss()
             }
             .keyboardShortcut(.escape, modifiers: [])
 
             Spacer()
 
-            Button(viewModel.copiedCommandFeedback ? "已复制命令" : "复制命令") {
+            AppActionButton(viewModel.copiedCommandFeedback ? "已复制命令" : "复制命令") {
                 viewModel.copyCommand()
             }
             .disabled(viewModel.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             if assessment.level == .high {
-                Button(viewModel.executionResult == nil ? "高风险 · 确认执行" : "高风险 · 再次执行") {
+                AppActionButton(
+                    viewModel.executionResult == nil ? "高风险 · 确认执行" : "高风险 · 再次执行",
+                    kind: .destructive,
+                    minWidth: 120
+                ) {
                     viewModel.executeCommand()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!viewModel.canRun)
             } else {
-                Button(viewModel.executionResult == nil ? "确认执行" : "再次执行") {
+                AppActionButton(
+                    viewModel.executionResult == nil ? "确认执行" : "再次执行",
+                    kind: .primary,
+                    minWidth: 104
+                ) {
                     viewModel.executeCommand()
                 }
-                .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!viewModel.canRun)
             }

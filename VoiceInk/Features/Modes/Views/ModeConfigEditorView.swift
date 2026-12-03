@@ -91,9 +91,14 @@ struct ModeConfigEditorView: View {
             transcriptionModelManager: transcriptionModelManager
         )
 
+        if case .addFromBlueprint(let blueprint) = mode, let promptId = blueprint.promptId {
+            _ = enhancementService.ensureTemplatePrompt(id: promptId)
+            modeWarmupStore.refreshSnapshot()
+        }
+
         let snapshot = modeWarmupStore.snapshot
 
-        if case .add = mode {
+        if mode.isAdding {
             draft.applyAddModeDefaults(snapshot: snapshot)
             draft.inheritUsableTranscriptionModelSelection(from: snapshot)
         } else if let selectedModelName = draft.selectedTranscriptionModelName,
@@ -114,7 +119,11 @@ struct ModeConfigEditorView: View {
     private func saveConfiguration() {
         let config = draft.makeConfig(mode: mode)
         let validator = ModeValidator(modeManager: modeManager)
-        validationErrors = validator.validateForSave(config: config, mode: mode)
+        validationErrors = validator.validateForSave(
+            config: config,
+            mode: mode,
+            connectedAIProviders: aiService.connectedProviders
+        )
 
         if !validationErrors.isEmpty {
             showValidationAlert = true
@@ -122,7 +131,7 @@ struct ModeConfigEditorView: View {
         }
 
         switch mode {
-        case .add:
+        case .add, .addFromBlueprint:
             modeManager.addConfiguration(config)
         case .edit:
             modeManager.updateConfiguration(config)
@@ -144,7 +153,7 @@ struct ModeConfigEditorView: View {
     }
 
     private func cleanupUnsavedShortcutIfNeeded() {
-        guard case .add = mode, !didSaveConfiguration else {
+        guard mode.isAdding, !didSaveConfiguration else {
             return
         }
 

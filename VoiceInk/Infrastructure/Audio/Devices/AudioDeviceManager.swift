@@ -132,47 +132,8 @@ class AudioDeviceManager: ObservableObject {
     }
 
     func loadAvailableDevices(completion: (() -> Void)? = nil) {
-        var propertySize: UInt32 = 0
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        var result = AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &propertySize
-        )
-
-        let deviceCount = Int(propertySize) / MemoryLayout<AudioDeviceID>.size
-
-        var deviceIDs = [AudioDeviceID](repeating: 0, count: deviceCount)
-
-        result = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &propertySize,
-            &deviceIDs
-        )
-
-        if result != noErr {
-            logger.error("Error getting audio devices: \(result, privacy: .public)")
+        guard let devices = queryCurrentInputDevices() else {
             return
-        }
-
-        let devices = deviceIDs.compactMap { deviceID -> (id: AudioDeviceID, uid: String, name: String)? in
-            guard let name = getDeviceName(deviceID: deviceID),
-                let uid = getDeviceUID(deviceID: deviceID),
-                isValidInputDevice(deviceID: deviceID)
-            else {
-                return nil
-            }
-            return (id: deviceID, uid: uid, name: name)
         }
         channelDiscoveryQueue.async { [weak self] in
             let inputChannels = Dictionary(uniqueKeysWithValues: devices.map {
@@ -194,6 +155,71 @@ class AudioDeviceManager: ObservableObject {
                 }
                 completion?()
             }
+        }
+    }
+
+    /// Synchronously refreshes the cached CoreAudio input device list on the main thread.
+    /// Used right before failing with `noUsableMicrophone` or falling back after a wake/Bluetooth switch.
+    @MainActor
+    func refreshAvailableDevicesSynchronously() {
+        guard let devices = queryCurrentInputDevices() else { return }
+        self.availableDevices = devices
+        channelDiscoveryQueue.async { [weak self] in
+            let inputChannels = Dictionary(uniqueKeysWithValues: devices.map {
+                ($0.id, AudioDeviceConfiguration.inputChannels(deviceID: $0.id))
+            })
+            DispatchQueue.main.async { [weak self] in
+                self?.inputChannelsByDevice = inputChannels
+            }
+        }
+    }
+
+    private func queryCurrentInputDevices() -> [(id: AudioDeviceID, uid: String, name: String)]? {
+        var propertySize: UInt32 = 0
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        var result = AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &propertySize
+        )
+
+        if result != noErr {
+            logger.error("Error getting audio device list size: \(result, privacy: .public)")
+            return nil
+        }
+
+        let deviceCount = Int(propertySize) / MemoryLayout<AudioDeviceID>.size
+        var deviceIDs = [AudioDeviceID](repeating: 0, count: deviceCount)
+
+        result = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &propertySize,
+            &deviceIDs
+        )
+
+        if result != noErr {
+            logger.error("Error getting audio devices: \(result, privacy: .public)")
+            return nil
+        }
+
+        return deviceIDs.compactMap { deviceID -> (id: AudioDeviceID, uid: String, name: String)? in
+            guard let name = getDeviceName(deviceID: deviceID),
+                let uid = getDeviceUID(deviceID: deviceID),
+                isValidInputDevice(deviceID: deviceID)
+            else {
+                return nil
+            }
+            return (id: deviceID, uid: uid, name: name)
         }
     }
 

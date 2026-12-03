@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Added for this modified fork of Beingpax/VoiceInk on 2026-12-04.
+// Licensed under the GNU General Public License v3.0 (see LICENSE).
+
+import SwiftUI
+
+enum TranslationTargetLanguage: String, CaseIterable, Identifiable {
+    case english
+    case chineseSimplified
+    case chineseTraditional
+    case japanese
+    case korean
+    case french
+    case german
+    case spanish
+    case russian
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .english: return "English（英文）"
+        case .chineseSimplified: return "简体中文"
+        case .chineseTraditional: return "繁體中文"
+        case .japanese: return "日本語（日文）"
+        case .korean: return "한국어（韩文）"
+        case .french: return "Français（法文）"
+        case .german: return "Deutsch（德文）"
+        case .spanish: return "Español（西班牙文）"
+        case .russian: return "Русский（俄文）"
+        }
+    }
+
+    var shortBadgeName: String {
+        switch self {
+        case .english: return "English"
+        case .chineseSimplified: return "简体中文"
+        case .chineseTraditional: return "繁體中文"
+        case .japanese: return "日本語"
+        case .korean: return "한국어"
+        case .french: return "Français"
+        case .german: return "Deutsch"
+        case .spanish: return "Español"
+        case .russian: return "Русский"
+        }
+    }
+
+    var promptLanguageName: String {
+        switch self {
+        case .english: return "English"
+        case .chineseSimplified: return "Simplified Chinese (简体中文)"
+        case .chineseTraditional: return "Traditional Chinese (繁體中文)"
+        case .japanese: return "Japanese (日本語)"
+        case .korean: return "Korean (한국어)"
+        case .french: return "French (Français)"
+        case .german: return "German (Deutsch)"
+        case .spanish: return "Spanish (Español)"
+        case .russian: return "Russian (Русский)"
+        }
+    }
+
+    static func badgeName(for rawValue: String) -> String {
+        if let preset = TranslationTargetLanguage(rawValue: rawValue) {
+            return preset.shortBadgeName
+        }
+        return rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func resolvedPromptName(for rawValue: String) -> String {
+        if let preset = TranslationTargetLanguage(rawValue: rawValue) {
+            return preset.promptLanguageName
+        }
+        return rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+enum ModeWorkflowKind: String, CaseIterable, Identifiable {
+    case dictation
+    case aiRewrite
+    case aiTranslate
+    case aiRespond
+    case voiceCommand
+    case customScript
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dictation: return "纯转写粘贴"
+        case .aiRewrite: return "AI 文本处理"
+        case .aiTranslate: return "自动翻译"
+        case .aiRespond: return "AI 问答"
+        case .voiceCommand: return "语音指令"
+        case .customScript: return "本地脚本"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .dictation: return "原样粘贴，速度最快"
+        case .aiRewrite: return "润色、改写或邮件整理"
+        case .aiTranslate: return "自动转为指定目标语言"
+        case .aiRespond: return "悬浮窗回答并支持追问"
+        case .voiceCommand: return "生成命令，确认后执行"
+        case .customScript: return "交由 Shell 脚本处理"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .dictation: return "mic.fill"
+        case .aiRewrite: return "sparkles"
+        case .aiTranslate: return "character.bubble.fill"
+        case .aiRespond: return "bubble.left.and.bubble.right.fill"
+        case .voiceCommand: return "terminal.fill"
+        case .customScript: return "chevron.left.forwardslash.chevron.right"
+        }
+    }
+
+    var tintColor: Color {
+        switch self {
+        case .dictation: return .secondary
+        case .aiRewrite: return Color(nsColor: .systemIndigo)
+        case .aiTranslate: return Color(nsColor: .systemBlue)
+        case .aiRespond: return Color(nsColor: .systemPurple)
+        case .voiceCommand: return Color(nsColor: .systemOrange)
+        case .customScript: return Color(nsColor: .systemTeal)
+        }
+    }
+
+    var requiresAI: Bool {
+        switch self {
+        case .aiRewrite, .aiTranslate, .aiRespond, .voiceCommand:
+            return true
+        case .dictation, .customScript:
+            return false
+        }
+    }
+
+    /// Workflows that require a general-purpose LLM (cannot run on the fixed local VoiceInk Refine model).
+    var requiresGeneralLLM: Bool {
+        switch self {
+        case .aiTranslate, .aiRespond, .voiceCommand:
+            return true
+        case .dictation, .aiRewrite, .customScript:
+            return false
+        }
+    }
+}
+
+enum AIRewritePreset: String, CaseIterable, Identifiable {
+    case polish
+    case chat
+    case email
+    case rewrite
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .polish: return "润色整理"
+        case .chat: return "聊天口语"
+        case .email: return "邮件写作"
+        case .rewrite: return "选区改写"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .polish: return "sparkles"
+        case .chat: return "message.fill"
+        case .email: return "envelope.fill"
+        case .rewrite: return "text.quote"
+        }
+    }
+
+    var promptId: UUID {
+        switch self {
+        case .polish: return PromptTemplates.defaultPromptId
+        case .chat: return PromptTemplates.chatPromptId
+        case .email: return PromptTemplates.emailPromptId
+        case .rewrite: return PromptTemplates.rewritePromptId
+        }
+    }
+}
+
+enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
+    case translateToEnglish
+    case voiceCommand
+    case aiAssistant
+    case aiPolish
+    case customScript
+
+    var id: String { rawValue }
+
+    var defaultName: String {
+        switch self {
+        case .translateToEnglish: return "自动翻译（英文）"
+        case .voiceCommand: return "语音指令"
+        case .aiAssistant: return "AI 问答"
+        case .aiPolish: return "AI 润色"
+        case .customScript: return "本地脚本"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .translateToEnglish: return "自动翻译（默认译为英文）"
+        case .voiceCommand: return "语音指令（确认后执行 Shell / AppleScript）"
+        case .aiAssistant: return "AI 问答（悬浮窗回答与追问）"
+        case .aiPolish: return "AI 文本处理（润色 / 改写 / 邮件）"
+        case .customScript: return "本地脚本（Shell 流水线）"
+        }
+    }
+
+    var cardTitle: String {
+        switch self {
+        case .translateToEnglish: return "自动翻译"
+        case .voiceCommand: return "语音指令"
+        case .aiAssistant: return "AI 问答"
+        case .aiPolish: return "AI 润色"
+        case .customScript: return "本地脚本"
+        }
+    }
+
+    var cardSubtitle: String {
+        switch self {
+        case .translateToEnglish: return "说中文直接输出英文，支持多国目标语言切换"
+        case .voiceCommand: return "口语生成 macOS 命令，带风险检查与确认窗口"
+        case .aiAssistant: return "随时语音提问，结果直接留在浮窗中继续追问"
+        case .aiPolish: return "自动去除口头禅、整理段落与语气"
+        case .customScript: return "把识别内容自动传给自定义脚本或快捷指令"
+        }
+    }
+
+    var icon: ModeIcon {
+        switch self {
+        case .translateToEnglish: return .symbol("character.bubble.fill")
+        case .voiceCommand: return .symbol("terminal.fill")
+        case .aiAssistant: return .symbol("bubble.left.and.bubble.right.fill")
+        case .aiPolish: return .symbol("sparkles")
+        case .customScript: return .symbol("chevron.left.forwardslash.chevron.right")
+        }
+    }
+
+    var workflow: ModeWorkflowKind {
+        switch self {
+        case .translateToEnglish: return .aiTranslate
+        case .voiceCommand: return .voiceCommand
+        case .aiAssistant: return .aiRespond
+        case .aiPolish: return .aiRewrite
+        case .customScript: return .customScript
+        }
+    }
+
+    var targetTranslationLanguage: String? {
+        switch self {
+        case .translateToEnglish: return TranslationTargetLanguage.english.rawValue
+        default: return nil
+        }
+    }
+
+    var promptId: UUID? {
+        switch self {
+        case .translateToEnglish: return PromptTemplates.translatePromptId
+        case .voiceCommand: return PromptTemplates.voiceCommandPromptId
+        case .aiAssistant: return PromptTemplates.assistantPromptId
+        case .aiPolish: return PromptTemplates.defaultPromptId
+        case .customScript: return nil
+        }
+    }
+
+    var outputMode: ModeOutputMode {
+        switch self {
+        case .translateToEnglish, .aiPolish: return .paste
+        case .voiceCommand: return .voiceCommand
+        case .aiAssistant: return .respond
+        case .customScript: return .customCommand
+        }
+    }
+
+    var usesAI: Bool {
+        workflow.requiresAI
+    }
+
+    var defaultCustomCommand: String {
+        switch self {
+        case .customScript:
+            return CustomCommandTemplate.pasteAndPressTab.command
+        default:
+            return ""
+        }
+    }
+
+    static var featuredCards: [QuickModeBlueprint] {
+        [.translateToEnglish, .voiceCommand, .aiAssistant]
+    }
+}

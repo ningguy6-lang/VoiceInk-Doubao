@@ -17,17 +17,25 @@ extension View {
 
 enum ConfigurationMode: Hashable {
     case add
+    case addFromBlueprint(QuickModeBlueprint)
     case edit(ModeConfig)
 
     var isAdding: Bool {
-        if case .add = self { return true }
-        return false
+        switch self {
+        case .add, .addFromBlueprint:
+            return true
+        case .edit:
+            return false
+        }
     }
 
     func hash(into hasher: inout Hasher) {
         switch self {
         case .add:
             hasher.combine(0)
+        case .addFromBlueprint(let blueprint):
+            hasher.combine(2)
+            hasher.combine(blueprint)
         case .edit(let config):
             hasher.combine(1)
             hasher.combine(config.id)
@@ -38,6 +46,8 @@ enum ConfigurationMode: Hashable {
         switch (lhs, rhs) {
         case (.add, .add):
             return true
+        case (.addFromBlueprint(let lhsBlueprint), .addFromBlueprint(let rhsBlueprint)):
+            return lhsBlueprint == rhsBlueprint
         case (.edit(let lhsConfig), .edit(let rhsConfig)):
             return lhsConfig.id == rhsConfig.id
         default:
@@ -69,20 +79,49 @@ struct ModeView: View {
         activePanel != nil
     }
 
+    private var recommendedBlueprints: [QuickModeBlueprint] {
+        let existingWorkflows = Set(modeManager.configurations.map(\.workflowKind))
+        return QuickModeBlueprint.featuredCards.filter { !existingWorkflows.contains($0.workflow) }
+    }
+
     private var headerControls: some View {
         HStack(spacing: 8) {
-            addModeButton
+            addModeMenu
             settingsButton
         }
     }
 
-    private var addModeButton: some View {
-        AppIconButton(
-            systemName: "plus.circle.fill",
-            help: "Add a new mode"
-        ) {
-            openPanel(mode: .add)
+    private var addModeMenu: some View {
+        Menu {
+            Button {
+                openPanel(mode: .add)
+            } label: {
+                Label("新建空白模式", systemImage: "plus")
+            }
+
+            Divider()
+
+            ForEach(QuickModeBlueprint.allCases) { blueprint in
+                Button {
+                    openPanel(mode: .addFromBlueprint(blueprint))
+                } label: {
+                    Label(blueprint.menuTitle, systemImage: blueprint.workflow.iconName)
+                }
+            }
+        } label: {
+            Image(systemName: "plus.circle.fill")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundColor(.primary.opacity(0.7))
+                .frame(width: 40, height: 40)
+                .background(
+                    AppCardBackground(isSelected: false, cornerRadius: AppTheme.Radius.pill)
+                )
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Add a new mode")
+        .accessibilityLabel("Add a new mode")
     }
 
     private var settingsButton: some View {
@@ -138,19 +177,23 @@ struct ModeView: View {
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: geometry.size.height)
                             } else {
-                                VStack(spacing: 0) {
+                                VStack(alignment: .leading, spacing: 20) {
                                     ModeConfigurationsGrid(
                                         modeManager: modeManager,
                                         onEditConfig: { config in
                                             openPanel(mode: .edit(config))
                                         }
                                     )
-                                    .padding(.horizontal, 24)
-                                    .padding(.vertical, 20)
 
-                                    Spacer()
-                                        .frame(height: 40)
+                                    if !recommendedBlueprints.isEmpty {
+                                        quickWorkflowSection
+                                    }
                                 }
+                                .padding(.horizontal, 24)
+                                .padding(.vertical, 20)
+
+                                Spacer()
+                                    .frame(height: 40)
                             }
                         }
                     }
@@ -162,7 +205,9 @@ struct ModeView: View {
             isPresented: .init(
                 get: { isPanelOpen },
                 set: { if !$0 { closePanel() } }
-            ), dismissOnExitCommand: false
+            ),
+            width: 440,
+            dismissOnExitCommand: false
         ) {
             switch activePanel {
             case .configuration(let mode)?:
@@ -184,6 +229,36 @@ struct ModeView: View {
         }
     }
 
+    private var quickWorkflowSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("快速添加智能工作流")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Text("点击一键创建并自定义快捷键")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+
+            LazyVGrid(
+                columns: Array(
+                    repeating: GridItem(.flexible(), spacing: 10),
+                    count: min(recommendedBlueprints.count, 3)
+                ),
+                spacing: 10
+            ) {
+                ForEach(recommendedBlueprints) { blueprint in
+                    QuickModeBlueprintCard(blueprint: blueprint) {
+                        openPanel(mode: .addFromBlueprint(blueprint))
+                    }
+                }
+            }
+        }
+    }
+
     private func openPanel(mode: ConfigurationMode) {
         panelID = UUID()
         activePanel = .configuration(mode)
@@ -195,6 +270,68 @@ struct ModeView: View {
 
     private func openSettingsPanel() {
         activePanel = .settings
+    }
+}
+
+private struct QuickModeBlueprintCard: View {
+    let blueprint: QuickModeBlueprint
+    let action: () -> Void
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: blueprint.workflow.iconName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(blueprint.workflow.tintColor)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(blueprint.workflow.tintColor.opacity(0.14))
+                        )
+
+                    Text(blueprint.cardTitle)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isHovering ? blueprint.workflow.tintColor : .secondary)
+                }
+
+                Text(blueprint.cardSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isHovering ? AppTheme.Surface.controlActive : AppMaterialCardBackground.fill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isHovering ? blueprint.workflow.tintColor.opacity(0.45) : AppTheme.Border.card,
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovering = hovering
+            }
+        }
     }
 }
 

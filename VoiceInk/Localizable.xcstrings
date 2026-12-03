@@ -5440,7 +5440,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AI 润色"
+            "value" : "AI 处理"
           }
         }
       }
@@ -5468,7 +5468,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AI 润色无法处理该文本。"
+            "value" : "AI 处理无法完成该文本。"
           }
         }
       }
@@ -5496,7 +5496,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AI 润色未开启或未配置"
+            "value" : "AI 处理未开启或未配置"
           }
         }
       }

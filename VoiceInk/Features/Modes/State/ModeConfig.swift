@@ -11,7 +11,7 @@ enum ModeOutputMode: String, Codable, CaseIterable {
         switch self {
         case .paste: return String(localized: "Paste")
         case .respond: return String(localized: "Respond")
-        case .voiceCommand: return "语音指令（确认后执行）"
+        case .voiceCommand: return "语音指令"
         case .customCommand: return String(localized: "Custom Command")
         }
     }
@@ -63,6 +63,7 @@ struct ModeConfig: Codable, Identifiable, Equatable {
     var useScreenCapture: Bool
     var selectedAIProvider: String?
     var selectedAIModel: String?
+    var targetTranslationLanguage: String? = nil
     var outputMode: ModeOutputMode = .paste
     var autoSendKey: FinishAndSendKey = .none
     var customCommand: ModeCustomCommand?
@@ -74,6 +75,7 @@ struct ModeConfig: Codable, Identifiable, Equatable {
             selectedPrompt, isRealtimeTranscriptionEnabled, selectedLanguage, zoomTextPolishingEnabled,
             isTextFormattingEnabled,
             useClipboardContext, useSelectedTextContext, useScreenCapture, selectedAIProvider, selectedAIModel,
+            targetTranslationLanguage,
             outputMode, autoSendKey, isAutoSendEnabled, customCommand, isEnabled, isDefault
         case legacyEmoji = "emoji"
         case selectedWhisperModel
@@ -89,6 +91,7 @@ struct ModeConfig: Codable, Identifiable, Equatable {
         useClipboardContext: Bool = false, useSelectedTextContext: Bool = true,
         useScreenCapture: Bool = false,
         isTextFormattingEnabled: Bool = false, selectedAIProvider: String? = nil, selectedAIModel: String? = nil,
+        targetTranslationLanguage: String? = nil,
         outputMode: ModeOutputMode = .paste, autoSendKey: FinishAndSendKey = .none,
         customCommand: ModeCustomCommand? = nil,
         isEnabled: Bool = true, isDefault: Bool = false
@@ -110,6 +113,7 @@ struct ModeConfig: Codable, Identifiable, Equatable {
         self.customCommand = customCommand
         self.selectedAIProvider = selectedAIProvider
         self.selectedAIModel = selectedAIModel
+        self.targetTranslationLanguage = targetTranslationLanguage
         self.selectedTranscriptionModelName = selectedTranscriptionModelName
         self.isRealtimeTranscriptionEnabled = isRealtimeTranscriptionEnabled
         self.selectedLanguage = selectedLanguage ?? "en"
@@ -117,6 +121,26 @@ struct ModeConfig: Codable, Identifiable, Equatable {
         self.isTextFormattingEnabled = isTextFormattingEnabled
         self.isEnabled = isEnabled
         self.isDefault = isDefault
+    }
+
+    var workflowKind: ModeWorkflowKind {
+        switch outputMode {
+        case .voiceCommand:
+            return .voiceCommand
+        case .respond:
+            return .aiRespond
+        case .customCommand:
+            return .customScript
+        case .paste:
+            guard isAIEnhancementEnabled else { return .dictation }
+            if let lang = targetTranslationLanguage?.trimmingCharacters(in: .whitespacesAndNewlines), !lang.isEmpty {
+                return .aiTranslate
+            }
+            if selectedPrompt == PromptTemplates.translatePromptId.uuidString {
+                return .aiTranslate
+            }
+            return .aiRewrite
+        }
     }
 
     static func normalizedTriggerWords(_ words: [String]) -> [String] {
@@ -170,6 +194,7 @@ struct ModeConfig: Codable, Identifiable, Equatable {
             ?? UserDefaults.standard.bool(forKey: "useScreenCaptureContext")
         selectedAIProvider = try container.decodeIfPresent(String.self, forKey: .selectedAIProvider)
         selectedAIModel = try container.decodeIfPresent(String.self, forKey: .selectedAIModel)
+        targetTranslationLanguage = try container.decodeIfPresent(String.self, forKey: .targetTranslationLanguage)
         outputMode = try container.decodeIfPresent(ModeOutputMode.self, forKey: .outputMode) ?? .paste
         customCommand = try container.decodeIfPresent(ModeCustomCommand.self, forKey: .customCommand)
         // Keep compatibility with saved modes from before Auto Send became global.
@@ -214,6 +239,7 @@ struct ModeConfig: Codable, Identifiable, Equatable {
         try container.encode(useScreenCapture, forKey: .useScreenCapture)
         try container.encodeIfPresent(selectedAIProvider, forKey: .selectedAIProvider)
         try container.encodeIfPresent(selectedAIModel, forKey: .selectedAIModel)
+        try container.encodeIfPresent(targetTranslationLanguage, forKey: .targetTranslationLanguage)
         try container.encode(outputMode, forKey: .outputMode)
         try container.encode(autoSendKey, forKey: .autoSendKey)
         try container.encodeIfPresent(customCommand, forKey: .customCommand)
