@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 class AppDelegate: NSObject, NSApplicationDelegate {
     weak var menuBarManager: MenuBarManager?
+    var onAppWillTerminate: (() -> Void)?
     private let automaticTerminationReason = "VoiceInk keeps global shortcuts and menu bar dictation active in the background"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -13,6 +14,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        onAppWillTerminate?()
         ProcessInfo.processInfo.enableSuddenTermination()
         ProcessInfo.processInfo.enableAutomaticTermination(automaticTerminationReason)
     }

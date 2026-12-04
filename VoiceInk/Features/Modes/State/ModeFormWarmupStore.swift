@@ -159,6 +159,16 @@ final class ModeFormWarmupStore: ObservableObject {
         refreshInstalledApps()
     }
 
+    /// Releases transient UI caches (app bundle catalog & snapshot) when the main window closes.
+    func releaseTransientCaches() {
+        pendingSnapshotRefresh?.cancel()
+        pendingSnapshotRefresh = nil
+        installedApps = []
+        isLoadingInstalledApps = false
+        snapshot = .empty
+        hasSnapshot = false
+    }
+
     func refreshInstalledApps() {
         guard !isLoadingInstalledApps else { return }
 

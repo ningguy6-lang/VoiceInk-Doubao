@@ -20,6 +20,7 @@ struct VoiceInkApp: App {
     @StateObject private var recordingShortcutManager: RecordingShortcutManager
     @StateObject private var menuBarManager: MenuBarManager
     @StateObject private var mainWindowNavigation = MainWindowNavigation.shared
+    @StateObject private var mainWindowLifecycle = MainWindowLifecycle.shared
     @StateObject private var aiService = AIService()
     @StateObject private var enhancementService: AIEnhancementService
     @StateObject private var activeWindowService = ActiveWindowService.shared
@@ -170,6 +171,12 @@ struct VoiceInkApp: App {
         _prewarmService = StateObject(wrappedValue: prewarmService)
 
         appDelegate.menuBarManager = menuBarManager
+        appDelegate.onAppWillTerminate = { [weak whisperModelManager] in
+            Task { @MainActor in
+                whisperModelManager?.unloadModel()
+                AudioCleanupManager.shared.stopAutomaticCleanup()
+            }
+        }
 
         // Ensure no lingering recording state from previous runs
         Task {
@@ -184,6 +191,13 @@ struct VoiceInkApp: App {
         Task { @MainActor in
             await statsMigrationTask?.value
             TranscriptionAutoCleanupService.shared.startMonitoring(modelContext: mainContext)
+
+            if !UserDefaults.standard.bool(forKey: CleanupSettingsKeys.isTranscriptionCleanupEnabled)
+                && UserDefaults.standard.bool(forKey: CleanupSettingsKeys.isAudioCleanupEnabled)
+            {
+                await AudioCleanupManager.shared.runAutomaticCleanupIfNeeded(modelContext: mainContext)
+                AudioCleanupManager.shared.startAutomaticCleanup(modelContext: mainContext)
+            }
 
             let tokenBackfillTask = SessionMetricMigrationService.shared.runEnhancementTokenBackfillIfNeeded(
                 modelContainer: resolvedContainer)
@@ -285,7 +299,17 @@ struct VoiceInkApp: App {
     var body: some Scene {
         Window("VoiceInk", id: AppWindowID.main) {
             Group {
-                if hasCompletedOnboardingV2 {
+                if !mainWindowLifecycle.isContentMounted {
+                    Color.clear
+                        .frame(width: 1, height: 1)
+                        .background(
+                            WindowAccessor { window in
+                                if window.isVisible {
+                                    WindowManager.shared.configureWindow(window)
+                                }
+                            }
+                        )
+                } else if hasCompletedOnboardingV2 {
                     ContentView()
                         .environmentObject(engine)
                         .environmentObject(whisperModelManager)
@@ -300,17 +324,6 @@ struct VoiceInkApp: App {
                         .modelContainer(container)
                         .onAppear {
                             showLaunchRemindersIfNeeded()
-
-                            // Run due audio-only cleanup and schedule future checks when transcript cleanup is not managing retention.
-                            if !UserDefaults.standard.bool(forKey: CleanupSettingsKeys.isTranscriptionCleanupEnabled)
-                                && UserDefaults.standard.bool(forKey: CleanupSettingsKeys.isAudioCleanupEnabled)
-                            {
-                                Task {
-                                    await audioCleanupManager.runAutomaticCleanupIfNeeded(
-                                        modelContext: container.mainContext)
-                                }
-                                audioCleanupManager.startAutomaticCleanup(modelContext: container.mainContext)
-                            }
 
                             // Process any pending open-file request now that the main ContentView is ready.
                             if let pendingURL = appDelegate.pendingOpenFileURL {
@@ -329,12 +342,6 @@ struct VoiceInkApp: App {
                                 WindowManager.shared.configureWindow(window)
                             }
                         )
-                        .onDisappear {
-                            whisperModelManager.unloadModel()
-
-                            // Stop the automatic audio cleanup process
-                            audioCleanupManager.stopAutomaticCleanup()
-                        }
                 } else {
                     OnboardingView(hasCompletedOnboardingV2: $hasCompletedOnboardingV2)
                         .environmentObject(fluidAudioModelManager)
@@ -349,6 +356,7 @@ struct VoiceInkApp: App {
                 }
             }
         }
+        .defaultLaunchBehavior(.suppressed)
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: AppWindowLayout.defaultWidth, height: AppWindowLayout.defaultHeight)
         .windowResizability(.contentMinSize)
@@ -377,7 +385,13 @@ struct VoiceInkApp: App {
             }(NSImage(named: "menuBarIcon")!)
 
             Image(nsImage: image)
-                .background(MainWindowRequestBridge(menuBarManager: menuBarManager))
+                .background(
+                    MainWindowRequestBridge(
+                        menuBarManager: menuBarManager,
+                        appDelegate: appDelegate,
+                        onAppLaunched: showLaunchRemindersIfNeeded
+                    )
+                )
         }
         .menuBarExtraStyle(.menu)
 
@@ -425,23 +439,42 @@ struct VoiceInkApp: App {
 private struct MainWindowRequestBridge: View {
     @Environment(\.openWindow) private var openWindow
     let menuBarManager: MenuBarManager
+    let appDelegate: AppDelegate
+    let onAppLaunched: () -> Void
+    @State private var didHandleLaunchWindow = false
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onReceive(NotificationCenter.default.publisher(for: .showMainWindowRequested)) { _ in
-                let existingWindow = WindowManager.shared.currentMainWindow()
+            .onAppear {
+                guard !didHandleLaunchWindow else { return }
+                didHandleLaunchWindow = true
 
-                if existingWindow == nil {
-                    menuBarManager.activateForPresentedWindow()
-                    WindowManager.shared.prepareForUserRequestedMainWindow()
-                    openWindow(id: AppWindowID.main)
-                } else {
-                    menuBarManager.activateForPresentedWindow()
-                    openWindow(id: AppWindowID.main)
-                    WindowManager.shared.showMainWindow()
+                onAppLaunched()
+
+                let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingSettings.completedV2Key)
+                let launchSilently = UserDefaults.standard.bool(
+                    forKey: BackgroundWindowSettings.launchSilentlyInMenuBarKey
+                )
+                let hasPendingFile = appDelegate.pendingOpenFileURL != nil
+
+                if !onboardingDone || hasPendingFile || (!launchSilently && !menuBarManager.isMenuBarOnly) {
+                    presentMainWindow()
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .showMainWindowRequested)) { _ in
+                presentMainWindow()
+            }
+    }
+
+    private func presentMainWindow() {
+        let existingWindow = WindowManager.shared.currentMainWindow()
+        menuBarManager.activateForPresentedWindow()
+        WindowManager.shared.prepareForUserRequestedMainWindow()
+        openWindow(id: AppWindowID.main)
+        if existingWindow != nil {
+            WindowManager.shared.showMainWindow()
+        }
     }
 }
 

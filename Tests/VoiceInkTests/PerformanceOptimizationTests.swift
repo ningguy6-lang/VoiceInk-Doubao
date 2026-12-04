@@ -164,4 +164,27 @@ struct PerformanceOptimizationTests {
         )
         #expect(cachedElapsed < uncachedElapsed)
     }
+
+    @Test @MainActor func lightBackgroundModeLifecycleReleasesTransientCaches() {
+        AppDefaults.registerDefaults()
+        let lifecycle = MainWindowLifecycle.shared
+        let previousState = lifecycle.isContentMounted
+        defer {
+            if previousState {
+                lifecycle.markOpening()
+            } else {
+                lifecycle.markClosed()
+            }
+        }
+
+        lifecycle.markOpening()
+        #expect(lifecycle.isContentMounted)
+
+        lifecycle.markClosed()
+        #expect(!lifecycle.isContentMounted)
+
+        ModeFormWarmupStore.shared.releaseTransientCaches()
+        #expect(ModeFormWarmupStore.shared.installedApps.isEmpty)
+        #expect(ModeFormWarmupStore.shared.snapshot.usableTranscriptionModels.isEmpty)
+    }
 }

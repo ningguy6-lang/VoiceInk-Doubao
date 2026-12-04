@@ -27,6 +27,10 @@ enum OnboardingSettings {
     static let preparedV2Key = "hasPreparedOnboardingV2"
 }
 
+enum BackgroundWindowSettings {
+    static let launchSilentlyInMenuBarKey = "LaunchSilentlyInMenuBar"
+}
+
 enum AppDefaults {
     static func registerDefaults() {
         AutoLearnSettings.registerDefaults()
@@ -72,6 +76,7 @@ enum AppDefaults {
 
             // UI & Behavior
             "IsMenuBarOnly": false,
+            BackgroundWindowSettings.launchSilentlyInMenuBarKey: true,
             AppAppearancePreference.userDefaultsKey: AppAppearancePreference.system.rawValue,
             AppLanguagePreference.userDefaultsKey: AppLanguagePreference.systemValue,
             // Enhancement

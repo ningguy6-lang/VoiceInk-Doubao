@@ -13,6 +13,30 @@ enum AppWindowID {
     static let main = "main"
 }
 
+/// Tracks whether the main window's SwiftUI content hierarchy should stay mounted.
+/// Setting `isContentMounted = false` on close guarantees full UI/ViewGraph teardown
+/// for ultra-lightweight background operation.
+@MainActor
+final class MainWindowLifecycle: ObservableObject {
+    static let shared = MainWindowLifecycle()
+
+    @Published private(set) var isContentMounted = false
+
+    private init() {}
+
+    func markOpening() {
+        if !isContentMounted {
+            isContentMounted = true
+        }
+    }
+
+    func markClosed() {
+        if isContentMounted {
+            isContentMounted = false
+        }
+    }
+}
+
 enum WindowDiagnostics {
     static func visibleUserFacingWindows(excluding excludedWindow: NSWindow? = nil) -> [NSWindow] {
         NSApplication.shared.windows.filter { window in
@@ -60,6 +84,15 @@ class WindowManager: NSObject {
     }
 
     func prepareForUserRequestedMainWindow() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                MainWindowLifecycle.shared.markOpening()
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainWindowLifecycle.shared.markOpening()
+            }
+        }
         guard !shouldShowNextConfiguredMainWindow else { return }
         shouldShowNextConfiguredMainWindow = true
     }
@@ -97,11 +130,19 @@ class WindowManager: NSObject {
         applyInitialPlacementIfNeeded(to: window)
         registerMainWindowIfNeeded(window)
 
+        let launchSilently = UserDefaults.standard.bool(forKey: BackgroundWindowSettings.launchSilentlyInMenuBarKey)
+        let onboardingDone = UserDefaults.standard.bool(forKey: OnboardingSettings.completedV2Key)
+        let menuBarOnly = UserDefaults.standard.bool(forKey: "IsMenuBarOnly")
+
         if shouldShowNextConfiguredMainWindow {
             shouldShowNextConfiguredMainWindow = false
             presentMainWindow(window)
-        } else if UserDefaults.standard.bool(forKey: "IsMenuBarOnly") {
-            window.orderOut(nil)
+        } else if onboardingDone && (menuBarOnly || launchSilently) {
+            window.close()
+        } else {
+            MainActor.assumeIsolated {
+                MainWindowLifecycle.shared.markOpening()
+            }
         }
     }
 
@@ -113,6 +154,11 @@ class WindowManager: NSObject {
 
     @discardableResult
     func showMainWindow() -> NSWindow? {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                MainWindowLifecycle.shared.markOpening()
+            }
+        }
         guard let window = resolveMainWindow() else {
             return nil
         }
@@ -125,12 +171,22 @@ class WindowManager: NSObject {
         return window
     }
 
-    func hideMainWindow() {
+    /// Truly closes the main window so SwiftUI tears down its view graph and releases
+    /// transient caches instead of keeping a hidden window alive in memory.
+    func closeMainWindow() {
         guard let window = resolveMainWindow() else {
+            Task { @MainActor in
+                MainWindowLifecycle.shared.markClosed()
+                ModeFormWarmupStore.shared.releaseTransientCaches()
+            }
             return
         }
 
-        window.orderOut(nil)
+        window.close()
+    }
+
+    func hideMainWindow() {
+        closeMainWindow()
     }
 
     func currentMainWindow() -> NSWindow? {
@@ -145,7 +201,6 @@ class WindowManager: NSObject {
 
     private func applyInitialPlacementIfNeeded(to window: NSWindow) {
         guard !didApplyInitialPlacement else { return }
-        // Attempt to restore previous frame if one exists; otherwise fall back to a centered placement
         if window.setFrameUsingName(Self.mainWindowAutosaveName) {
             enforceMainWindowFrameIfNeeded(on: window, preserveRestoredOrigin: true)
         } else {
@@ -190,6 +245,9 @@ class WindowManager: NSObject {
     }
 
     private func presentMainWindow(_ window: NSWindow) {
+        MainActor.assumeIsolated {
+            MainWindowLifecycle.shared.markOpening()
+        }
         AppPresentationPolicy.activateForUserFacingWindow()
 
         if window.isMiniaturized {
@@ -211,6 +269,12 @@ extension WindowManager: NSWindowDelegate {
         if window.identifier == Self.mainWindowIdentifier {
             mainWindow = nil
             didApplyInitialPlacement = false
+            Task { @MainActor in
+                MainWindowLifecycle.shared.markClosed()
+                ModeFormWarmupStore.shared.releaseTransientCaches()
+                URLCache.shared.removeAllCachedResponses()
+            }
+            AppPresentationPolicy.restoreAccessoryIfNeededAfterUserFacingWindowClosed()
         }
     }
 }

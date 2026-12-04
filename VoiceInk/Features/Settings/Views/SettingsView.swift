@@ -54,6 +54,7 @@ struct SettingsView: View {
         .systemValue
     @AppStorage(RecorderDisplaySettingsKeys.showLiveTranscript) private var showLiveTranscript = true
     @AppStorage(FinishAndSendSettings.key) private var finishAndSendKey = FinishAndSendKey.none.rawValue
+    @AppStorage(BackgroundWindowSettings.launchSilentlyInMenuBarKey) private var launchSilentlyInMenuBar = true
 
     @State private var selectedTab: SettingsTab = .pasting
     @State private var showResetOnboardingAlert = false
@@ -287,7 +288,16 @@ struct SettingsView: View {
     // MARK: - General & Backup Tab
 
     private var generalSection: some View {
-        Section("常规") {
+        Section {
+            Toggle(isOn: $launchSilentlyInMenuBar) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("启动时静默驻留菜单栏（不弹主窗口）")
+                    Text("打开 VoiceInk 时直接进入轻后台待命；关闭主窗口时自动释放界面内存与缓存，快捷键与菜单栏照常工作。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Toggle("隐藏程序坞图标（仅保留菜单栏）", isOn: $menuBarManager.isMenuBarOnly)
 
             Toggle(
@@ -304,6 +314,8 @@ struct SettingsView: View {
                     showResetOnboardingAlert = true
                 }
             }
+        } header: {
+            Text("常规与轻后台运行")
         }
     }
 

@@ -42,6 +42,10 @@ struct MenuBarView: View {
 
     private var completedOnboardingMenu: some View {
         Group {
+            Button("打开工作台（主窗口）") {
+                showMainWindowAndNavigate(to: .modes)
+            }
+
             Button("打开 / 隐藏录音悬浮条") {
                 recorderUIManager.handleToggleRecorderPanelNotification()
             }
@@ -175,12 +179,10 @@ struct MenuBarView: View {
     private func showMainWindow() {
         let existingWindow = WindowManager.shared.currentMainWindow()
         menuBarManager.activateForPresentedWindow()
+        WindowManager.shared.prepareForUserRequestedMainWindow()
+        openWindow(id: AppWindowID.main)
 
-        if existingWindow == nil {
-            WindowManager.shared.prepareForUserRequestedMainWindow()
-            openWindow(id: AppWindowID.main)
-        } else {
-            openWindow(id: AppWindowID.main)
+        if existingWindow != nil {
             WindowManager.shared.showMainWindow()
         }
     }
