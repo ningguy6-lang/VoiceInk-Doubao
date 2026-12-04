@@ -25,6 +25,11 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
             && !stateProvider.partialTranscript.isEmpty
     }
 
+    private var hasLiveStatusBadge: Bool {
+        stateProvider.recordingState == .recording
+            && (stateProvider.isRecordingInstructionSegment || stateProvider.liveSwitchBannerText != nil)
+    }
+
     private var hasAssistantResponse: Bool {
         assistantSession.isVisible
     }
@@ -56,7 +61,8 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
 
             RecorderStatusDisplay(
                 currentState: stateProvider.recordingState,
-                audioMeterProvider: recorder.audioMeterSnapshot
+                audioMeterProvider: recorder.audioMeterSnapshot,
+                accentColor: stateProvider.isRecordingInstructionSegment ? .orange : .white
             )
 
             Spacer(minLength: 0)
@@ -72,6 +78,13 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
 
     private var transcriptSection: some View {
         VStack(spacing: 0) {
+            if hasLiveStatusBadge {
+                RecorderLiveBadgeStrip(
+                    isInstructionSegment: stateProvider.isRecordingInstructionSegment,
+                    switchBannerText: stateProvider.liveSwitchBannerText
+                )
+                Divider().background(Color.white.opacity(0.15))
+            }
             if hasLiveTranscript {
                 LiveTranscriptView(text: stateProvider.partialTranscript)
                 Divider().background(Color.white.opacity(0.15))
@@ -93,14 +106,15 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
             }
             controlBar
         }
-        .frame(width: hasAssistantResponse ? assistantWidth : (hasLiveTranscript ? expandedWidth : compactWidth))
+        .frame(width: hasAssistantResponse ? assistantWidth : ((hasLiveTranscript || hasLiveStatusBadge) ? expandedWidth : compactWidth))
         .background(Color.black)
         .clipShape(
             RoundedRectangle(
-                cornerRadius: hasLiveTranscript || hasAssistantResponse ? expandedCornerRadius : compactCornerRadius,
+                cornerRadius: hasLiveTranscript || hasLiveStatusBadge || hasAssistantResponse ? expandedCornerRadius : compactCornerRadius,
                 style: .continuous)
         )
         .animation(.easeInOut(duration: 0.3), value: hasLiveTranscript)
+        .animation(.easeInOut(duration: 0.2), value: hasLiveStatusBadge)
         .animation(.easeInOut(duration: 0.3), value: hasAssistantResponse)
         .gesture(WindowDragGesture())
         .allowsWindowActivationEvents()

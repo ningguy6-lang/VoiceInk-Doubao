@@ -237,7 +237,7 @@ struct ModeView: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(AppTheme.Accent.primary)
 
-            Text("每个模式都可独立绑定全局快捷键：按下不同快捷键，直接录音并执行对应的后处理（润色、翻译、指令或脚本）。")
+            Text("不同模式可绑定独立快捷键直接录音；按住录音键说话时，加按模式字母可中途切换后处理，加按指令切分键（默认 ⌥I）可将后文作为对前文的 AI 指令。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

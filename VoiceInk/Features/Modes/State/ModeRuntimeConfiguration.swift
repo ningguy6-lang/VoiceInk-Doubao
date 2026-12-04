@@ -206,6 +206,50 @@ enum ModeRuntimeResolver {
         )
     }
 
+    static func instructionEnhancementConfiguration(
+        mode: ModeConfig? = nil,
+        enhancementService: AIEnhancementService,
+        aiService: AIService
+    ) -> EnhancementRuntimeConfiguration? {
+        let mode = mode ?? ModeManager.shared.currentEffectiveConfiguration
+        let generalProviders = aiService.connectedProviders.filter { $0 != .voiceInkRefine }
+        guard !generalProviders.isEmpty else { return nil }
+
+        let modeProvider = mode?.selectedAIProvider.flatMap(AIProvider.init(rawValue:))
+        let provider: AIProvider
+        let configuredModel: String?
+        if let modeProvider, generalProviders.contains(modeProvider) {
+            provider = modeProvider
+            configuredModel = mode?.selectedAIModel
+        } else if generalProviders.contains(aiService.selectedProvider) {
+            provider = aiService.selectedProvider
+            configuredModel = aiService.selectedModel(for: provider)
+        } else if let first = generalProviders.first {
+            provider = first
+            configuredModel = aiService.selectedModel(for: provider)
+        } else {
+            return nil
+        }
+
+        let modelName = resolvedEnhancementModelName(
+            provider: provider,
+            configuredModelName: configuredModel,
+            aiService: aiService
+        )
+
+        return EnhancementRuntimeConfiguration(
+            mode: mode,
+            isEnabled: true,
+            prompt: nil,
+            provider: provider,
+            modelName: modelName,
+            targetTranslationLanguage: nil,
+            useClipboardContext: mode?.useClipboardContext ?? false,
+            useSelectedTextContext: mode?.isAIEnhancementEnabled == true ? (mode?.useSelectedTextContext ?? true) : true,
+            useScreenCaptureContext: mode?.useScreenCapture ?? false
+        )
+    }
+
     static func outputConfiguration(mode: ModeConfig? = nil) -> OutputRuntimeConfiguration {
         let mode = mode ?? ModeManager.shared.currentEffectiveConfiguration
 

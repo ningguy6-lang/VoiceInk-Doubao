@@ -30,6 +30,7 @@ struct SettingsView: View {
     @State private var showResetOnboardingAlert = false
     @State private var showLanguageRestartAlert = false
     @State private var cancelRecordingShortcutRecorderResetID = 0
+    @State private var splitInstructionShortcutRecorderResetID = 0
     @State private var isImportingSettings = false
     @State private var showFullBackup = false
 
@@ -134,6 +135,33 @@ struct SettingsView: View {
                     }
                 }
 
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        ShortcutRecorder(
+                            action: .splitInstruction,
+                            defaultShortcut: ShortcutAction.defaultSplitInstructionShortcut,
+                            emptyTitle: "点击绑定",
+                            showsClearButton: true
+                        )
+                        .id(splitInstructionShortcutRecorderResetID)
+                        .controlSize(.small)
+
+                        Button {
+                            ShortcutStore.removeShortcutStorage(for: .splitInstruction)
+                            splitInstructionShortcutRecorderResetID += 1
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(.plain)
+                        .help("恢复默认（⌥I）")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("录音中指令切分键")
+                        InfoTip("按住录音快捷键说话时加按此键（默认 ⌥I），前面说的话会作为待处理正文，后面说的话自动作为对前文的口语 AI 指令；再按一次可取消切分。")
+                    }
+                }
+
                 Button {
                     ModeSetupNavigator.openModesSettings()
                 } label: {
@@ -142,11 +170,11 @@ struct SettingsView: View {
             } header: {
                 HStack(spacing: 4) {
                     Text("不同快捷键对应不同后处理")
-                    InfoTip("为每个模式绑定独立全局快捷键后，按下对应快捷键会直接录音并执行该模式的后处理（润色、翻译、问答、语音指令或本地脚本）。")
+                    InfoTip("为每个模式绑定独立全局快捷键后，按下对应快捷键会直接录音并执行该模式的后处理；按住主录音键说话时加按对应字母也可中途直接切换模式。")
                 }
             } footer: {
                 Text(
-                    "模式快捷键沿用主快捷键的录音手势（当前：\(recordingShortcutManager.primaryRecordingShortcutMode.displayName)），互不干扰默认听写。"
+                    "按住录音快捷键说话时，加按其他模式的字母可直接切换后处理，加按「指令切分键」（默认 ⌥I）可将后文转为对前文的 AI 指令。模式快捷键沿用主快捷键手势（当前：\(recordingShortcutManager.primaryRecordingShortcutMode.displayName)）。"
                 )
             }
 

@@ -6,7 +6,9 @@ import Foundation
 @MainActor
 final class RecorderPanelShortcutManager: ObservableObject {
     private var recorderUIManager: RecorderUIManager
-    private var visibilityTask: Task<Void, Never>?
+    private let heldRecordingShortcut: @Sendable () -> Shortcut?
+    private var visibilityCancellable: AnyCancellable?
+    private var activeModeCancellable: AnyCancellable?
     private var shortcutChangeObserver: NSObjectProtocol?
     private var settingsChangeObserver: NSObjectProtocol?
     private var modeAvailabilityObserver: NSObjectProtocol?
@@ -32,6 +34,7 @@ final class RecorderPanelShortcutManager: ObservableObject {
         heldRecordingShortcut: @escaping @Sendable () -> Shortcut? = { nil }
     ) {
         self.recorderUIManager = recorderUIManager
+        self.heldRecordingShortcut = heldRecordingShortcut
         self.visibleRecorderMonitor = ShortcutMonitor(owner: "recorder-panel", heldRecordingShortcut: heldRecordingShortcut)
         self.observedSendKey = FinishAndSendSettings.selectedKey
         setupShortcutChangeObserver()
@@ -57,8 +60,12 @@ final class RecorderPanelShortcutManager: ObservableObject {
             Task { @MainActor in self?.refreshVisibleShortcuts(reason: "mode-availability") }
         }
         setupVisibilityObserver()
+        activeModeCancellable = ModeManager.shared.$activeConfiguration.sink { [weak self] _ in
+            guard let self, self.recorderUIManager.isRecorderPanelVisible else { return }
+            self.refreshVisibleShortcuts(reason: "active-mode-changed")
+        }
         recordingStateCancellable = recorderUIManager.recordingStatePublisher?.sink { [weak self] state in
-            Task { @MainActor in self?.refreshVisibleShortcuts(reason: "recording-state.\(state)") }
+            self?.refreshVisibleShortcuts(reason: "recording-state.\(state)")
         }
     }
 
@@ -83,16 +90,13 @@ final class RecorderPanelShortcutManager: ObservableObject {
     }
 
     private func setupVisibilityObserver() {
-        let visibilityChanges = recorderUIManager.$isRecorderPanelVisible.values
-        visibilityTask = Task { @MainActor [weak self] in
-            for await isVisible in visibilityChanges {
-                guard let self else { return }
-                if isVisible {
-                    self.refreshVisibleShortcuts(reason: "panel-visible")
-                } else {
-                    self.visibleRecorderMonitor.stop(reason: "panel-hidden")
-                    self.resetEscapeState()
-                }
+        visibilityCancellable = recorderUIManager.$isRecorderPanelVisible.sink { [weak self] isVisible in
+            guard let self else { return }
+            if isVisible {
+                self.refreshVisibleShortcuts(reason: "panel-visible")
+            } else {
+                self.visibleRecorderMonitor.stop(reason: "panel-hidden")
+                self.resetEscapeState()
             }
         }
     }
@@ -120,7 +124,7 @@ final class RecorderPanelShortcutManager: ObservableObject {
             return
         }
 
-        var shortcuts = ShortcutStore.shortcuts(for: ShortcutAction.recorderPanelStoredActions)
+        var shortcuts = ShortcutStore.shortcuts(for: [.cancelRecorder])
 
         if ShortcutStore.shortcut(for: .cancelRecorder) == nil {
             shortcuts[.recorderPanelEscape] = .key(keyCode: UInt16(kVK_Escape), modifierFlags: [])
@@ -128,6 +132,32 @@ final class RecorderPanelShortcutManager: ObservableObject {
 
         if FinishAndSendSettings.selectedKey.isEnabled && recorderUIManager.isActivelyRecording {
             shortcuts[.recorderPanelReturn] = .key(keyCode: UInt16(kVK_Return), modifierFlags: [])
+        }
+
+        let enabledModes = ModeManager.shared.enabledConfigurations
+        let activeModeID = ModeManager.shared.currentEffectiveConfiguration?.id
+        let isHoldingRecordingKey = heldRecordingShortcut() != nil
+
+        if recorderUIManager.isActivelyRecording {
+            // Re-use each enabled mode's assigned key shortcut for mid-recording switching.
+            // In toggle mode, leave the currently active mode's own shortcut to ModeShortcutManager so it still stops recording.
+            for mode in enabledModes {
+                guard let modeShortcut = ShortcutStore.shortcut(for: .mode(mode.id)),
+                    modeShortcut.kind == .key
+                else {
+                    continue
+                }
+                if !isHoldingRecordingKey && mode.id == activeModeID {
+                    continue
+                }
+                shortcuts[.recorderPanelSwitchMode(mode.id)] = modeShortcut
+            }
+
+            if recorderUIManager.canSplitInstructionDuringRecording,
+                let splitShortcut = resolvedSplitInstructionShortcut(enabledModes: enabledModes)
+            {
+                shortcuts[.splitInstruction] = splitShortcut
+            }
         }
 
         if canUseModeShortcuts {
@@ -142,7 +172,7 @@ final class RecorderPanelShortcutManager: ObservableObject {
         // Exact assignments take priority over cancellation with recording modifiers.
         let reservedActions = [ShortcutAction.primaryRecording, .secondaryRecording]
             + ShortcutAction.globalUtilityActions
-            + ModeManager.shared.enabledConfigurations.map { ShortcutAction.mode($0.id) }
+            + enabledModes.map { ShortcutAction.mode($0.id) }
         let reservedShortcuts = Array(ShortcutStore.shortcuts(for: reservedActions).values)
             + shortcuts.filter { $0.key != .cancelRecorder && $0.key != .recorderPanelEscape }.map(\.value)
 
@@ -155,6 +185,23 @@ final class RecorderPanelShortcutManager: ObservableObject {
             onShortcutUp: { _, _ in },
             reason: reason
         )
+    }
+
+    private func resolvedSplitInstructionShortcut(enabledModes: [ModeConfig]) -> Shortcut? {
+        if let explicit = ShortcutStore.shortcut(for: .splitInstruction) {
+            return explicit
+        }
+        guard !ShortcutStore.isShortcutCleared(for: .splitInstruction) else {
+            return nil
+        }
+        let fallback = ShortcutAction.defaultSplitInstructionShortcut
+        let occupiedByOther =
+            enabledModes.compactMap { ShortcutStore.shortcut(for: .mode($0.id)) }
+            + Array(ShortcutStore.shortcuts(for: ShortcutAction.legacyKeyboardShortcutActions).values)
+        if occupiedByOther.contains(where: { $0.conflicts(with: fallback) }) {
+            return nil
+        }
+        return fallback
     }
 
     private func handleRecorderPanelShortcut(_ action: ShortcutAction) async {
@@ -180,6 +227,12 @@ final class RecorderPanelShortcutManager: ObservableObject {
             } else {
                 ShortcutDiagnostics.notice("panel action=recorderPanelReturn result=ignored reason=send-key-disabled")
             }
+        case .splitInstruction:
+            ShortcutDiagnostics.notice("panel action=splitInstruction result=toggle-requested")
+            await recorderUIManager.toggleInstructionSplit()
+        case .recorderPanelSwitchMode(let modeID):
+            ShortcutDiagnostics.notice("panel action=recorderPanelSwitchMode_\(modeID.uuidString) result=switch-requested")
+            recorderUIManager.switchActiveModeDuringRecording(to: modeID)
         case .recorderPanelMode(let index):
             handleModeSelectionShortcut(index: index)
         default:
@@ -256,7 +309,7 @@ final class RecorderPanelShortcutManager: ObservableObject {
 
         let selectedConfig = availableConfigurations[index]
         ShortcutDiagnostics.notice("panel action=recorderPanelMode_\(index) result=mode-selected modeID=\(selectedConfig.id)")
-        modeManager.setActiveConfiguration(selectedConfig)
+        recorderUIManager.switchActiveModeDuringRecording(to: selectedConfig.id)
     }
 
     isolated deinit {
@@ -270,7 +323,8 @@ final class RecorderPanelShortcutManager: ObservableObject {
             NotificationCenter.default.removeObserver(modeAvailabilityObserver)
         }
 
-        visibilityTask?.cancel()
+        visibilityCancellable?.cancel()
+        activeModeCancellable?.cancel()
         recordingStateCancellable?.cancel()
         visibleRecorderMonitor.stop(reason: "deinit")
         resetEscapeState()

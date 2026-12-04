@@ -391,6 +391,135 @@ class AIEnhancementService: ObservableObject {
         }
     }
 
+    func enhanceWithVoiceInstruction(
+        content: String,
+        instruction: String,
+        configuration: EnhancementRuntimeConfiguration,
+        contextSnapshot: RecordingContextSnapshot? = nil,
+        vocabulary: RecordingVocabulary? = nil
+    ) async throws -> AIEnhancementResult {
+        guard let provider = configuration.provider,
+            provider != .voiceInkRefine,
+            aiService.connectedProviders.contains(provider)
+        else {
+            throw EnhancementError.notConfigured
+        }
+
+        let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedInstruction = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedInstruction.isEmpty else {
+            return AIEnhancementResult(
+                text: trimmedContent,
+                duration: 0,
+                promptName: "动态语音指令",
+                systemMessage: nil,
+                userMessage: nil
+            )
+        }
+
+        let preparedVocabulary = vocabulary ?? CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
+        let startTime = Date()
+
+        lastCapturedClipboard = contextSnapshot?.clipboardText
+        screenCaptureService.lastCapturedText = contextSnapshot?.screenText
+
+        var contextBlocks: [String] = []
+        if (configuration.useSelectedTextContext || trimmedContent.isEmpty),
+            let selectedText = contextSnapshot?.selectedText,
+            !selectedText.isEmpty
+        {
+            contextBlocks.append("<CURRENTLY_SELECTED_TEXT>\n\(selectedText)\n</CURRENTLY_SELECTED_TEXT>")
+        }
+        if configuration.useClipboardContext,
+            let clipboardText = lastCapturedClipboard,
+            !clipboardText.isEmpty
+        {
+            contextBlocks.append("<CLIPBOARD_CONTEXT>\n\(clipboardText)\n</CLIPBOARD_CONTEXT>")
+        }
+        if configuration.useScreenCaptureContext,
+            let screenText = screenCaptureService.lastCapturedText,
+            !screenText.isEmpty
+        {
+            contextBlocks.append("<CURRENT_WINDOW_CONTEXT>\n\(screenText)\n</CURRENT_WINDOW_CONTEXT>")
+        }
+
+        let baseSystemPrompt = """
+            You are a precision text processor executing a user's spoken instruction on their dictated content.
+
+            Rules:
+            1. Follow <USER_INSTRUCTION> strictly to transform, rewrite, translate, summarize, extract, format, or answer based on <CONTENT>.
+            2. If <CONTENT> is empty and <CURRENTLY_SELECTED_TEXT> or <CLIPBOARD_CONTEXT> is provided, apply <USER_INSTRUCTION> to that context.
+            3. Output ONLY the final processed result directly, with no preamble, no explanation, and no surrounding quotes or markdown fences unless requested.
+            4. If <USER_INSTRUCTION> specifies a target language, output strictly in that language; otherwise match the language of <CONTENT>.
+            """
+
+        let contextSection =
+            contextBlocks.isEmpty
+            ? ""
+            : "# Context\n\(contextBlocks.joined(separator: "\n\n"))"
+
+        let systemMessage = [baseSystemPrompt, preparedVocabulary.enhancementSection, contextSection]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+
+        let userMessage: String
+        if trimmedContent.isEmpty {
+            userMessage = "<USER_INSTRUCTION>\n\(trimmedInstruction)\n</USER_INSTRUCTION>"
+        } else {
+            userMessage = """
+                <CONTENT>
+                \(trimmedContent)
+                </CONTENT>
+
+                <USER_INSTRUCTION>
+                \(trimmedInstruction)
+                </USER_INSTRUCTION>
+                """
+        }
+
+        let modelName = configuration.modelName ?? provider.defaultModel
+        if provider != .openRouter, provider != .ollama, provider != .localCLI {
+            try await waitForRateLimit()
+        }
+
+        do {
+            let completion = try await aiService.performChatCompletion(
+                provider: provider,
+                modelName: modelName,
+                messages: [.user(userMessage)],
+                systemPrompt: systemMessage,
+                localUserPrompt: userMessage,
+                timeout: requestTimeout,
+                retryOnTimeout: EnhancementRequestSettings.retryOnTimeout
+            )
+            let filteredResult = AIEnhancementOutputFilter.filter(
+                completion.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+            guard provider == .ollama || provider == .localCLI || !filteredResult.isEmpty else {
+                throw EnhancementError.enhancementFailed
+            }
+            return AIEnhancementResult(
+                text: filteredResult,
+                duration: Date().timeIntervalSince(startTime),
+                promptName: "动态语音指令",
+                systemMessage: systemMessage,
+                userMessage: userMessage
+            )
+        } catch let error as LLMKitError {
+            throw mapLLMKitError(error)
+        } catch let error as LocalAIError {
+            if case .timeout = error { throw EnhancementError.timeout }
+            throw EnhancementError.customError(error.errorDescription ?? "An unknown Ollama error occurred.")
+        } catch let error as LocalCLIError {
+            if case .timeout = error { throw EnhancementError.timeout }
+            throw EnhancementError.customError(error.errorDescription ?? "An unknown Local CLI error occurred.")
+        } catch let error as EnhancementError {
+            throw error
+        } catch {
+            throw EnhancementError.customError(error.localizedDescription)
+        }
+    }
+
     func captureScreenContext() async {
         guard CGPreflightScreenCaptureAccess() else {
             return

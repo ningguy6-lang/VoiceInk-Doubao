@@ -52,22 +52,32 @@ struct NotchRecorderView<S: RecorderStateProvider & ObservableObject>: View {
 
     private var mainRowHeight: CGFloat { notchHeight + activeHeightBonus }
 
+    private var hasLiveStatusBadge: Bool {
+        displayState != .collapsed
+            && displayState != .assistant
+            && stateProvider.recordingState == .recording
+            && (stateProvider.isRecordingInstructionSegment || stateProvider.liveSwitchBannerText != nil)
+    }
+
+    private let statusBadgeHeight: CGFloat = 25
+
     // MARK: - Pill Dimensions
 
     private var pillWidth: CGFloat {
         switch displayState {
         case .collapsed: return notchWidth
-        case .active: return notchWidth + recordingSideExpansion * 2
+        case .active: return notchWidth + (hasLiveStatusBadge ? transcriptSideExpansion : recordingSideExpansion) * 2
         case .liveText: return notchWidth + transcriptSideExpansion * 2
         case .assistant: return notchWidth + assistantSideExpansion * 2
         }
     }
 
     private var pillHeight: CGFloat {
+        let badgeBonus = hasLiveStatusBadge ? statusBadgeHeight : 0
         switch displayState {
         case .collapsed: return 0
-        case .active: return mainRowHeight
-        case .liveText: return mainRowHeight + transcriptPanelHeight
+        case .active: return mainRowHeight + badgeBonus
+        case .liveText: return mainRowHeight + transcriptPanelHeight + badgeBonus
         case .assistant: return mainRowHeight + assistantPanelHeight
         }
     }
@@ -112,6 +122,7 @@ struct NotchRecorderView<S: RecorderStateProvider & ObservableObject>: View {
             pill.position(x: geo.size.width / 2, y: pillHeight / 2)
         }
         .animation(pillAnimation, value: displayState)
+        .animation(pillAnimation, value: hasLiveStatusBadge)
     }
 
     // MARK: - Pill
@@ -119,6 +130,7 @@ struct NotchRecorderView<S: RecorderStateProvider & ObservableObject>: View {
     private var pill: some View {
         VStack(spacing: 0) {
             mainRow
+            liveStatusBadgePanel
             liveTextPanel
             assistantPanel
         }
@@ -126,10 +138,24 @@ struct NotchRecorderView<S: RecorderStateProvider & ObservableObject>: View {
         .background(Color.black)
         .clipShape(
             NotchShape(
-                topCornerRadius: displayState == .liveText ? 12 : 8,
-                bottomCornerRadius: displayState == .liveText || displayState == .assistant ? 22 : 16
+                topCornerRadius: displayState == .liveText || hasLiveStatusBadge ? 12 : 8,
+                bottomCornerRadius: displayState == .liveText || displayState == .assistant || hasLiveStatusBadge ? 22 : 16
             )
         )
+    }
+
+    private var liveStatusBadgePanel: some View {
+        VStack(spacing: 0) {
+            if hasLiveStatusBadge {
+                Divider().background(Color.white.opacity(0.15))
+                RecorderLiveBadgeStrip(
+                    isInstructionSegment: stateProvider.isRecordingInstructionSegment,
+                    switchBannerText: stateProvider.liveSwitchBannerText
+                )
+            }
+        }
+        .frame(height: hasLiveStatusBadge ? statusBadgeHeight : 0)
+        .clipped()
     }
 
     // MARK: - Main Row
@@ -164,7 +190,8 @@ struct NotchRecorderView<S: RecorderStateProvider & ObservableObject>: View {
                 RecorderStatusDisplay(
                     currentState: stateProvider.recordingState,
                     audioMeterProvider: recorder.audioMeterSnapshot,
-                    menuBarHeight: notchHeight
+                    menuBarHeight: notchHeight,
+                    accentColor: stateProvider.isRecordingInstructionSegment ? .orange : .white
                 )
             }
             .padding(.trailing, sideEdgePadding)

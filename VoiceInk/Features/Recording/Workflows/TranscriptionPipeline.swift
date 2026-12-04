@@ -22,6 +22,24 @@ class TranscriptionPipeline {
         )
     }
 
+    struct InstructionSplitInput {
+        let splitTimestamp: TimeInterval?
+        let leadingStreamingTask: Task<String, Error>?
+        let leadingSession: TranscriptionSession?
+
+        static let none = InstructionSplitInput(
+            splitTimestamp: nil,
+            leadingStreamingTask: nil,
+            leadingSession: nil
+        )
+
+        @MainActor
+        func cancelLeading() {
+            leadingStreamingTask?.cancel()
+            leadingSession?.cancel()
+        }
+    }
+
     private let modelContext: ModelContext
     private let serviceRegistry: TranscriptionServiceRegistry
     private let enhancementService: AIEnhancementService?
@@ -55,8 +73,10 @@ class TranscriptionPipeline {
         transcriptionConfiguration: TranscriptionRuntimeConfiguration,
         formattingConfiguration resolveFormattingConfiguration: @escaping () -> TranscriptionFormattingConfiguration,
         session: TranscriptionSession?,
+        instructionSplit: InstructionSplitInput = .none,
         triggerWordModeSelection: @escaping (String) -> String? = { _ in nil },
         enhancementConfiguration: @escaping () -> EnhancementRuntimeConfiguration?,
+        instructionEnhancementConfiguration: @escaping () -> EnhancementRuntimeConfiguration? = { nil },
         vocabularyPreparation: RecordingVocabularyPreparation,
         recordingContextSnapshot: () -> RecordingContextSnapshot? = { nil },
         cancelContextCapture: () -> Void = {},
@@ -79,6 +99,7 @@ class TranscriptionPipeline {
         var responseConfig: EnhancementRuntimeConfiguration?
 
         func finishCanceledTranscription() async {
+            instructionSplit.cancelLeading()
             vocabularyPreparation.finish()
             await onCancel()
 
@@ -111,17 +132,56 @@ class TranscriptionPipeline {
             let transcriptionVocabulary = vocabularyPreparation.current
             let transcriptionStart = Date()
             var text: String
-            if let session {
-                text = try await session.transcribe(audioURL: audioURL, vocabulary: transcriptionVocabulary)
-            } else {
-                text = try await serviceRegistry.transcribe(
+            var splitInstructionText: String?
+
+            if !assistant.isFollowUp, let splitTimestamp = instructionSplit.splitTimestamp {
+                let (rawContent, rawInstruction) = try await transcribeSplitSegments(
                     audioURL: audioURL,
+                    splitTimestamp: splitTimestamp,
                     model: model,
-                    context: transcriptionConfiguration.requestContext.withVocabulary(transcriptionVocabulary)
+                    configuration: transcriptionConfiguration,
+                    trailingSession: session,
+                    instructionSplit: instructionSplit,
+                    vocabulary: transcriptionVocabulary
                 )
+                let filteredContent = TranscriptionOutputFilter.filter(
+                    rawContent, language: transcriptionConfiguration.language
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+                let filteredInstruction = TranscriptionOutputFilter.filter(
+                    rawInstruction, language: transcriptionConfiguration.language
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+
+                text = filteredContent
+                splitInstructionText = filteredInstruction.isEmpty ? nil : filteredInstruction
+            } else if let leadingTask = instructionSplit.leadingStreamingTask {
+                // Streaming-only model where user toggled split ON then OFF: merge both streams losslessly.
+                async let trailingTextTask: String = {
+                    if let session {
+                        return try await session.transcribe(audioURL: audioURL, vocabulary: transcriptionVocabulary)
+                    }
+                    return ""
+                }()
+                let leadingRaw = try await leadingTask.value
+                let trailingRaw = try await trailingTextTask
+                let combined = [
+                    leadingRaw.trimmingCharacters(in: .whitespacesAndNewlines),
+                    trailingRaw.trimmingCharacters(in: .whitespacesAndNewlines),
+                ].filter { !$0.isEmpty }.joined(separator: " ")
+                text = TranscriptionOutputFilter.filter(combined, language: transcriptionConfiguration.language)
+            } else {
+                if let session {
+                    text = try await session.transcribe(audioURL: audioURL, vocabulary: transcriptionVocabulary)
+                } else {
+                    text = try await serviceRegistry.transcribe(
+                        audioURL: audioURL,
+                        model: model,
+                        context: transcriptionConfiguration.requestContext.withVocabulary(transcriptionVocabulary)
+                    )
+                }
+                text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
             }
+
             let vocabulary = vocabularyPreparation.finish()
-            text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
 
             if shouldCancel() {
@@ -131,13 +191,21 @@ class TranscriptionPipeline {
 
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            if !assistant.isFollowUp,
+            if splitInstructionText == nil, !assistant.isFollowUp,
                 let processedText = triggerWordModeSelection(text)
             {
                 text = processedText
             }
 
             text = try await vocabulary.correctTranscription(text)
+            if let rawInstruction = splitInstructionText {
+                let correctedInstruction = try await vocabulary.correctTranscription(rawInstruction)
+                let replacedInstruction = WordReplacementService.shared.applyReplacements(
+                    to: correctedInstruction, using: modelContext
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+                splitInstructionText = replacedInstruction.isEmpty ? nil : replacedInstruction
+            }
+
             if shouldCancel() {
                 await finishCanceledTranscription()
                 return
@@ -151,7 +219,7 @@ class TranscriptionPipeline {
                     ?? resolvedOutputConfiguration.mode ?? transcriptionConfiguration.mode
             )
 
-            if formattingConfiguration.isTextFormattingEnabled {
+            if splitInstructionText == nil && formattingConfiguration.isTextFormattingEnabled {
                 text = ParagraphFormatter.format(text)
             }
 
@@ -160,7 +228,13 @@ class TranscriptionPipeline {
 
             let actualDuration = await AudioFileMetadata.duration(for: audioURL)
 
-            transcription.text = cleanedText
+            if let instructionSegment = splitInstructionText {
+                transcription.text = cleanedText.isEmpty
+                    ? "[指令] \(instructionSegment)"
+                    : "\(cleanedText)\n\n[指令] \(instructionSegment)"
+            } else {
+                transcription.text = cleanedText
+            }
             transcription.duration = actualDuration
             transcription.transcriptionModelName = model.displayName
             transcription.transcriptionDuration = transcriptionDuration
@@ -168,7 +242,86 @@ class TranscriptionPipeline {
             transcription.modeEmoji = modeMetadata.emoji
             finalText = cleanedText
 
-            if !assistant.isFollowUp {
+            if !assistant.isFollowUp, let instructionSegment = splitInstructionText {
+                let resolvedInstructionConfig = instructionEnhancementConfiguration()
+                let shouldRespondInRecorder =
+                    resolvedOutputConfiguration.outputMode == .respond
+                    && resolvedInstructionConfig != nil
+                outputForDelivery = resolvedOutputConfiguration
+                responseConfig = shouldRespondInRecorder ? resolvedInstructionConfig : nil
+
+                if let enhancementService, let resolvedInstructionConfig {
+                    if shouldCancel() {
+                        await finishCanceledTranscription()
+                        return
+                    }
+                    onStateChange(.enhancing)
+                    do {
+                        defer { cancelContextCapture() }
+                        if Task.isCancelled || shouldCancel() {
+                            await finishCanceledTranscription()
+                            return
+                        }
+                        let selectedText = await SelectedTextService.fetchSelectedText(
+                            isEnabled: resolvedInstructionConfig.useSelectedTextContext || cleanedText.isEmpty
+                        )
+                        if Task.isCancelled || shouldCancel() {
+                            await finishCanceledTranscription()
+                            return
+                        }
+                        if shouldRespondInRecorder {
+                            await assistant.startResponse(transcription.text, resolvedInstructionConfig)
+                        }
+                        var contextSnapshot = recordingContextSnapshot() ?? RecordingContextSnapshot()
+                        contextSnapshot.selectedText = selectedText
+                        transcription.aiEnhancementModelName =
+                            resolvedInstructionConfig.modelName
+                            ?? resolvedInstructionConfig.provider?.defaultModel
+                        transcription.promptName = "动态语音指令"
+                        let result = try await enhancementService.enhanceWithVoiceInstruction(
+                            content: cleanedText,
+                            instruction: instructionSegment,
+                            configuration: resolvedInstructionConfig,
+                            contextSnapshot: contextSnapshot,
+                            vocabulary: vocabulary
+                        )
+                        transcription.enhancedText = result.text
+                        transcription.promptName = result.promptName ?? "动态语音指令"
+                        transcription.enhancementDuration = result.duration
+                        transcription.aiRequestSystemMessage = result.systemMessage
+                        transcription.aiRequestUserMessage = result.userMessage
+                        finalText = result.text
+                    } catch {
+                        let errorDescription = EnhancementFailureFormatter.description(for: error)
+                        let failureMessage = EnhancementFailureFormatter.message(description: errorDescription)
+                        transcription.enhancedText = failureMessage
+                        responseError = errorDescription
+                        finalText = nil
+                        await MainActor.run {
+                            NotificationManager.shared.showNotification(
+                                title: failureMessage,
+                                type: .warning
+                            )
+                        }
+                        if shouldCancel() {
+                            await finishCanceledTranscription()
+                            return
+                        }
+                    }
+                } else {
+                    let missingMessage = "指令切分后处理需要连接至少一个通用大语言模型（如 DeepSeek、OpenAI、Gemini、Ollama），请先在「AI 模型」中配置。"
+                    transcription.enhancedText = missingMessage
+                    responseError = missingMessage
+                    finalText = nil
+                    await MainActor.run {
+                        NotificationManager.shared.showNotification(
+                            title: missingMessage,
+                            type: .warning,
+                            duration: 5.0
+                        )
+                    }
+                }
+            } else if !assistant.isFollowUp {
                 let shouldRespondInRecorder =
                     resolvedOutputConfiguration.outputMode == .respond
                     && resolvedEnhancementConfiguration?.isEnabled == true
@@ -343,6 +496,49 @@ class TranscriptionPipeline {
         )
 
         saveTranscriptionAndPostCompletion()
+    }
+
+    private func transcribeSplitSegments(
+        audioURL: URL,
+        splitTimestamp: TimeInterval,
+        model: any TranscriptionModel,
+        configuration: TranscriptionRuntimeConfiguration,
+        trailingSession: TranscriptionSession?,
+        instructionSplit: InstructionSplitInput,
+        vocabulary: RecordingVocabulary
+    ) async throws -> (content: String, instruction: String) {
+        if let leadingTask = instructionSplit.leadingStreamingTask {
+            async let trailingTextTask: String = {
+                if let trailingSession {
+                    return try await trailingSession.transcribe(audioURL: audioURL, vocabulary: vocabulary)
+                }
+                return ""
+            }()
+            let leadingText = try await leadingTask.value
+            let trailingText = try await trailingTextTask
+            return (leadingText, trailingText)
+        }
+
+        // Cancel any single-segment streaming session since we transcribe the two clean WAV slices in parallel.
+        trailingSession?.cancel()
+
+        let segments = try AudioFileSlicer.sliceWAV(at: audioURL, splitAtSeconds: splitTimestamp)
+        defer { segments.cleanupTemporaryFiles() }
+
+        let requestContext = configuration.requestContext.withVocabulary(vocabulary)
+        let registry = serviceRegistry
+
+        async let leadingTranscript: String = {
+            guard let leadingURL = segments.leadingURL else { return "" }
+            return try await registry.transcribe(audioURL: leadingURL, model: model, context: requestContext)
+        }()
+
+        async let trailingTranscript: String = {
+            guard let trailingURL = segments.trailingURL else { return "" }
+            return try await registry.transcribe(audioURL: trailingURL, model: model, context: requestContext)
+        }()
+
+        return try await (leadingTranscript, trailingTranscript)
     }
 
     private func metadata(for mode: ModeConfig?) -> (name: String?, emoji: String?) {

@@ -78,6 +78,13 @@ final class CoreAudioRecorder: @unchecked Sendable {
     private let renderCallbacksInFlight = ManagedAtomic<UInt32>(0)
     private let droppedInputBuffersBackpressure = ManagedAtomic<UInt64>(0)
     private let droppedInputBuffersCapacity = ManagedAtomic<UInt64>(0)
+    private let writtenOutputFrames = ManagedAtomic<UInt64>(0)
+
+    var recordedDurationSeconds: TimeInterval {
+        let frames = writtenOutputFrames.load(ordering: .acquiring)
+        let sampleRate = outputFormat.mSampleRate > 0 ? outputFormat.mSampleRate : 16_000.0
+        return Double(frames) / sampleRate
+    }
 
     /// Called from the recorder processing queue with raw PCM data (16-bit, 16kHz, mono) for streaming.
     private let audioChunkLock = NSLock()
@@ -1029,6 +1036,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
         inputWriteIndex.store(0, ordering: .relaxed)
         inputReadIndex.store(0, ordering: .relaxed)
         audioProcessingScheduled.store(false, ordering: .relaxed)
+        writtenOutputFrames.store(0, ordering: .releasing)
     }
 
     private func convertAndWriteToFile(
@@ -1105,6 +1113,8 @@ final class CoreAudioRecorder: @unchecked Sendable {
         let writeStatus = ExtAudioFileWrite(file, outputFrameCount, &outputBufferList)
         if writeStatus != noErr {
             logger.error("🎙️ ExtAudioFileWrite failed with status: \(writeStatus, privacy: .public)")
+        } else {
+            writtenOutputFrames.wrappingIncrement(by: UInt64(outputFrameCount), ordering: .releasing)
         }
 
         // Send the same PCM data to the streaming callback if set.

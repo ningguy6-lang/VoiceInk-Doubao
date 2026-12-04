@@ -336,21 +336,70 @@ struct LiveTranscriptView: View {
     }
 }
 
+// MARK: - Live Mid-Recording Badge Strip
+
+struct RecorderLiveBadgeStrip: View {
+    let isInstructionSegment: Bool
+    let switchBannerText: String?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if isInstructionSegment {
+                HStack(spacing: 4) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text("指令段 · 后文作为 AI 指令")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(Color.orange)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule().fill(Color.orange.opacity(0.18))
+                )
+            }
+
+            if let switchBannerText {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.swap")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(switchBannerText)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    Capsule().fill(Color.white.opacity(0.14))
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 24)
+        .frame(maxWidth: .infinity)
+    }
+}
+
 // MARK: - Recorder Status Display
 
 struct RecorderStatusDisplay: View {
     let currentState: RecordingState
     let audioMeterProvider: () -> AudioMeter
     let menuBarHeight: CGFloat?
+    let accentColor: Color
 
     init(
         currentState: RecordingState,
         audioMeterProvider: @escaping () -> AudioMeter,
-        menuBarHeight: CGFloat? = nil
+        menuBarHeight: CGFloat? = nil,
+        accentColor: Color = .white
     ) {
         self.currentState = currentState
         self.audioMeterProvider = audioMeterProvider
         self.menuBarHeight = menuBarHeight
+        self.accentColor = accentColor
     }
 
     var body: some View {
@@ -362,7 +411,7 @@ struct RecorderStatusDisplay: View {
             } else if currentState == .recording {
                 AudioVisualizer(
                     audioMeterProvider: audioMeterProvider,
-                    color: .white,
+                    color: accentColor,
                     isActive: true
                 )
                     .scaleEffect(y: menuBarHeight != nil ? min(1.0, (menuBarHeight! - 8) / 25) : 1.0, anchor: .center)

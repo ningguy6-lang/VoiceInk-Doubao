@@ -100,8 +100,13 @@ class VoiceInkEngine: NSObject, ObservableObject {
     }
     @Published var shouldCancelRecording = false
     @Published var partialTranscript: String = ""
+    @Published var isRecordingInstructionSegment = false
+    @Published var liveSwitchBannerText: String? = nil
     var currentSession: TranscriptionSession?
     private var currentSessionTranscriptionConfiguration: TranscriptionRuntimeConfiguration?
+    private var instructionSplitTimestamp: TimeInterval?
+    private var detachedLeadingSession: TranscriptionSession?
+    private var detachedLeadingTranscriptTask: Task<String, Error>?
     private(set) var activeRecordingStartID: UUID?
     private var activePipelineTranscriptionID: UUID?
     private var canceledPipelineTranscriptionIDs = Set<UUID>()
@@ -195,6 +200,11 @@ class VoiceInkEngine: NSObject, ObservableObject {
             let session = currentSession
             let transcriptionConfiguration = currentSessionTranscriptionConfiguration
                 ?? ModeRuntimeResolver.transcriptionConfiguration(transcriptionModelManager: transcriptionModelManager)
+            let splitInput = TranscriptionPipeline.InstructionSplitInput(
+                splitTimestamp: instructionSplitTimestamp,
+                leadingStreamingTask: detachedLeadingTranscriptTask,
+                leadingSession: detachedLeadingSession
+            )
             let transcription = audioURL.map {
                 makeRecordingTranscription(for: $0, text: "", duration: 0, transcriptionStatus: .pending)
             }
@@ -202,6 +212,11 @@ class VoiceInkEngine: NSObject, ObservableObject {
             activeRecordingUseCase = .newSession
             activeRecordingStartID = nil
             partialTranscript = ""
+            isRecordingInstructionSegment = false
+            liveSwitchBannerText = nil
+            instructionSplitTimestamp = nil
+            detachedLeadingSession = nil
+            detachedLeadingTranscriptTask = nil
             recordingState = .transcribing
             await recorder.stopRecording()
 
@@ -209,6 +224,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 contextStore?.vocabularyPreparation.finish()
                 contextCaptureTasks.forEach { $0.cancel() }
                 session?.cancel()
+                splitInput.cancelLeading()
                 if let transcription {
                     await saveCanceledRecording(transcription)
                 }
@@ -226,14 +242,17 @@ class VoiceInkEngine: NSObject, ObservableObject {
                         audioURL: audioURL,
                         transcriptionConfiguration: transcriptionConfiguration,
                         session: session,
+                        instructionSplit: splitInput,
                         contextStore: contextStore,
                         contextCaptureTasks: contextCaptureTasks,
                         sendAfterPaste: sendAfterPaste
                     )
                 } else {
+                    splitInput.cancelLeading()
                     await finishActiveRecorderCancellation()
                 }
             } else {
+                splitInput.cancelLeading()
                 cancelCurrentSession()
                 if !shouldCancelRecording {
                     logger.error("❌ No recorded file found after stopping recording")
@@ -248,6 +267,10 @@ class VoiceInkEngine: NSObject, ObservableObject {
             activePipelineTranscriptionID = nil
             shouldCancelRecording = false
             partialTranscript = ""
+            isRecordingInstructionSegment = false
+            liveSwitchBannerText = nil
+            instructionSplitTimestamp = nil
+            cancelDetachedLeadingSession()
             activeRecordingUseCase = recordingUseCase
             clearActiveRecordingContext()
 
@@ -583,6 +606,95 @@ class VoiceInkEngine: NSObject, ObservableObject {
         activeRecordingContextStore = nil
     }
 
+    // MARK: - Mid-Recording Mode Switching & Instruction Split
+
+    var canSplitInstructionDuringRecording: Bool {
+        recordingState == .recording && !activeRecordingUseCase.isAssistantFollowUp
+    }
+
+    func switchActiveModeDuringRecording(to modeID: UUID) {
+        guard let config = ModeManager.shared.getConfiguration(with: modeID), config.isEnabled else {
+            return
+        }
+        if ModeManager.shared.currentEffectiveConfiguration?.id != config.id {
+            ModeManager.shared.setActiveConfiguration(config)
+        }
+        liveSwitchBannerText = "→ \(config.name)"
+        logger.notice(
+            "Mid-recording mode switched to mode=\(config.id.uuidString, privacy: .public) name=\(config.name, privacy: .private)"
+        )
+    }
+
+    func toggleInstructionSplit() async {
+        guard canSplitInstructionDuringRecording else { return }
+
+        if instructionSplitTimestamp != nil {
+            instructionSplitTimestamp = nil
+            isRecordingInstructionSegment = false
+            logger.notice("Mid-recording instruction split cleared")
+            return
+        }
+
+        let splitSeconds = recorder.recordedDurationSeconds
+        instructionSplitTimestamp = splitSeconds
+        isRecordingInstructionSegment = true
+        logger.notice(
+            "Mid-recording instruction split marked at \(splitSeconds, format: .fixed(precision: 3), privacy: .public)s"
+        )
+
+        // For streaming-only models (which cannot re-transcribe WAV slices offline), finalize the
+        // leading live stream in the background and start a fresh streaming session for the instruction.
+        guard detachedLeadingTranscriptTask == nil,
+            let config = currentSessionTranscriptionConfiguration,
+            TranscriptionRealtimeSupport.isRequired(for: config.model),
+            let existingSession = currentSession,
+            let audioURL = recordedFile,
+            let startID = activeRecordingStartID
+        else {
+            return
+        }
+
+        let currentVocabulary = activeRecordingContextStore?.vocabularyPreparation.current
+            ?? CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
+        detachedLeadingSession = existingSession
+        detachedLeadingTranscriptTask = Task {
+            try await existingSession.transcribe(audioURL: audioURL, vocabulary: currentVocabulary)
+        }
+
+        let nextGate = RealtimeAudioChunkGate()
+        recorder.onAudioChunk = nextGate.receive
+        partialTranscript = ""
+
+        let nextSession = serviceRegistry.createSession(
+            for: config,
+            onPartialTranscript: { [weak self] partial in
+                Task { @MainActor in
+                    guard let self,
+                        self.activeRecordingStartID == startID,
+                        self.recordingState == .recording
+                    else {
+                        return
+                    }
+                    self.partialTranscript = partial
+                }
+            }
+        )
+        currentSession = nextSession
+
+        do {
+            if let callback = try await nextSession.prepare(configuration: config, vocabulary: currentVocabulary) {
+                _ = nextGate.activate(callback)
+            } else {
+                _ = nextGate.reset()
+                recorder.onAudioChunk = nil
+            }
+        } catch {
+            logger.error("Failed to start trailing streaming session after instruction split: \(error, privacy: .public)")
+            _ = nextGate.reset()
+            recorder.onAudioChunk = nil
+        }
+    }
+
     // MARK: - Pipeline Dispatch
 
     private func runPipeline(
@@ -590,12 +702,14 @@ class VoiceInkEngine: NSObject, ObservableObject {
         audioURL: URL,
         transcriptionConfiguration: TranscriptionRuntimeConfiguration?,
         session: TranscriptionSession?,
+        instructionSplit: TranscriptionPipeline.InstructionSplitInput,
         contextStore: RecordingContextSnapshotStore?,
         contextCaptureTasks: [Task<Void, Never>],
         sendAfterPaste: Bool
     ) async {
         defer { contextCaptureTasks.forEach { $0.cancel() } }
         guard let transcriptionConfiguration else {
+            instructionSplit.cancelLeading()
             contextStore?.vocabularyPreparation.finish()
             transcription.text = String(localized: "Transcription Failed: No model selected")
             transcription.transcriptionStatus = TranscriptionStatus.failed.rawValue
@@ -625,6 +739,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 ModeRuntimeResolver.transcriptionFormattingConfiguration()
             },
             session: session,
+            instructionSplit: instructionSplit,
             triggerWordModeSelection: { [weak self] text in
                 self?.selectTriggerWordModeIfNeeded(for: text)
             },
@@ -636,6 +751,18 @@ class VoiceInkEngine: NSObject, ObservableObject {
                     return nil
                 }
                 return ModeRuntimeResolver.currentEnhancementConfiguration(
+                    enhancementService: enhancementService,
+                    aiService: aiService
+                )
+            },
+            instructionEnhancementConfiguration: { [weak self] in
+                guard let self,
+                    let enhancementService = self.enhancementService,
+                    let aiService = enhancementService.getAIService()
+                else {
+                    return nil
+                }
+                return ModeRuntimeResolver.instructionEnhancementConfiguration(
                     enhancementService: enhancementService,
                     aiService: aiService
                 )
@@ -658,6 +785,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             shouldCancel: shouldCancel,
             onCancel: { [weak self, session] in
                 guard let self else { return }
+                instructionSplit.cancelLeading()
                 self.cancelPipelineSession(transcriptionID: transcriptionID, session: session)
             },
             onDismiss: { [weak self] in
@@ -755,6 +883,10 @@ class VoiceInkEngine: NSObject, ObservableObject {
         canceledPipelineTranscriptionIDs.removeAll()
         shouldCancelRecording = false
         partialTranscript = ""
+        isRecordingInstructionSegment = false
+        liveSwitchBannerText = nil
+        instructionSplitTimestamp = nil
+        cancelDetachedLeadingSession()
         assistantSession.reset()
         activeRecordingUseCase = .newSession
         activePipelineUseCase = .newSession
@@ -784,6 +916,10 @@ class VoiceInkEngine: NSObject, ObservableObject {
         await saveCanceledRecording()
         recordedFile = nil
         partialTranscript = ""
+        isRecordingInstructionSegment = false
+        liveSwitchBannerText = nil
+        instructionSplitTimestamp = nil
+        cancelDetachedLeadingSession()
         recordingState = .idle
         await cleanupResources()
     }
@@ -921,6 +1057,17 @@ class VoiceInkEngine: NSObject, ObservableObject {
         currentSession?.cancel()
         currentSession = nil
         currentSessionTranscriptionConfiguration = nil
+        isRecordingInstructionSegment = false
+        liveSwitchBannerText = nil
+        instructionSplitTimestamp = nil
+        cancelDetachedLeadingSession()
+    }
+
+    private func cancelDetachedLeadingSession() {
+        detachedLeadingTranscriptTask?.cancel()
+        detachedLeadingTranscriptTask = nil
+        detachedLeadingSession?.cancel()
+        detachedLeadingSession = nil
     }
 
     private func finishRecorderSession() async {

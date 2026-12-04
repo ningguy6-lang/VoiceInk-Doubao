@@ -13,6 +13,7 @@ struct ShortcutRecorder: View {
     @StateObject private var recorder = ShortcutRecorderModel()
     @State private var recorderID = UUID()
     @State private var shortcut: Shortcut?
+    @State private var isCleared: Bool
 
     init(
         action: ShortcutAction,
@@ -29,6 +30,7 @@ struct ShortcutRecorder: View {
         self.showsClearButton = showsClearButton
         self.onShortcutChanged = onShortcutChanged
         _shortcut = State(initialValue: ShortcutStore.shortcut(for: action))
+        _isCleared = State(initialValue: ShortcutStore.isShortcutCleared(for: action))
     }
 
     var body: some View {
@@ -44,6 +46,7 @@ struct ShortcutRecorder: View {
                     clearShortcutBeforeRecording()
                     recorder.start(action: action) { newShortcut in
                         shortcut = newShortcut
+                        isCleared = false
                         onShortcutChanged()
                     }
                 }
@@ -59,7 +62,7 @@ struct ShortcutRecorder: View {
             .accessibilityLabel(accessibilityLabel)
             .help(accessibilityLabel)
 
-            if showsClearButton && shortcut != nil && !recorder.isRecording {
+            if showsClearButton && displayedShortcut != nil && !recorder.isRecording {
                 Button {
                     clearShortcutBeforeRecording()
                 } label: {
@@ -76,6 +79,7 @@ struct ShortcutRecorder: View {
         .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { notification in
             guard let changedAction = notification.object as? ShortcutAction, changedAction == action else { return }
             shortcut = ShortcutStore.shortcut(for: action)
+            isCleared = ShortcutStore.isShortcutCleared(for: action)
         }
         .onReceive(NotificationCenter.default.publisher(for: Self.shortcutRecordingDidStart)) { notification in
             guard let activeRecorderID = notification.object as? UUID, activeRecorderID != recorderID else { return }
@@ -85,6 +89,7 @@ struct ShortcutRecorder: View {
             recorder.cancel()
             recorderID = UUID()
             shortcut = ShortcutStore.shortcut(for: newAction)
+            isCleared = ShortcutStore.isShortcutCleared(for: newAction)
         }
         .onDisappear {
             recorder.cancel()
@@ -104,12 +109,21 @@ struct ShortcutRecorder: View {
             return recorder.previewShortcut
         }
 
-        return shortcut ?? defaultShortcut
+        if let shortcut {
+            return shortcut
+        }
+
+        if showsClearButton && isCleared {
+            return nil
+        }
+
+        return defaultShortcut
     }
 
     private func clearShortcutBeforeRecording() {
         ShortcutStore.setShortcut(nil, for: action)
         shortcut = nil
+        isCleared = true
         onShortcutChanged()
     }
 

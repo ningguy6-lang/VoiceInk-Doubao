@@ -294,6 +294,21 @@ class RecorderUIManager: ObservableObject, RecorderPanelPresenting {
         isRecorderPanelVisible && engine?.recordingState == .recording
     }
 
+    var canSplitInstructionDuringRecording: Bool {
+        guard isActivelyRecording, let engine else { return false }
+        return engine.canSplitInstructionDuringRecording
+    }
+
+    func toggleInstructionSplit() async {
+        guard isActivelyRecording, let engine else { return }
+        await engine.toggleInstructionSplit()
+    }
+
+    func switchActiveModeDuringRecording(to modeID: UUID) {
+        guard isRecorderPanelVisible, let engine else { return }
+        engine.switchActiveModeDuringRecording(to: modeID)
+    }
+
     var recordingStatePublisher: AnyPublisher<RecordingState, Never>? {
         engine?.$recordingState.eraseToAnyPublisher()
     }

@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Foundation
 
 enum ShortcutAction: Hashable, Sendable {
@@ -7,12 +8,29 @@ enum ShortcutAction: Hashable, Sendable {
     case pasteLastEnhancement
     case retryLastTranscription
     case cancelRecorder
+    case splitInstruction
     case openQuickHistory
     case quickAddToDictionary
     case mode(UUID)
     case recorderPanelEscape
     case recorderPanelReturn
     case recorderPanelMode(Int)
+    case recorderPanelSwitchMode(UUID)
+
+    static let defaultSplitInstructionShortcut = Shortcut.key(
+        keyCode: UInt16(kVK_ANSI_I),
+        modifierFlags: [.option]
+    )
+
+    static func effectiveSplitInstructionShortcut() -> Shortcut? {
+        if let stored = ShortcutStore.shortcut(for: .splitInstruction) {
+            return stored
+        }
+        guard !ShortcutStore.isShortcutCleared(for: .splitInstruction) else {
+            return nil
+        }
+        return defaultSplitInstructionShortcut
+    }
 
     var userDefaultsKey: String {
         "Shortcut_\(storageName)"
@@ -20,7 +38,7 @@ enum ShortcutAction: Hashable, Sendable {
 
     var isStored: Bool {
         switch self {
-        case .recorderPanelEscape, .recorderPanelReturn, .recorderPanelMode:
+        case .recorderPanelEscape, .recorderPanelReturn, .recorderPanelMode, .recorderPanelSwitchMode:
             return false
         default:
             return true
@@ -41,6 +59,8 @@ enum ShortcutAction: Hashable, Sendable {
             return "retryLastTranscription"
         case .cancelRecorder:
             return "cancelRecorder"
+        case .splitInstruction:
+            return "splitInstruction"
         case .openQuickHistory:
             return "openHistoryWindow"
         case .quickAddToDictionary:
@@ -53,6 +73,8 @@ enum ShortcutAction: Hashable, Sendable {
             return "recorderPanelReturn"
         case .recorderPanelMode(let index):
             return "recorderPanelMode_\(index)"
+        case .recorderPanelSwitchMode(let id):
+            return "recorderPanelSwitchMode_\(id.uuidString)"
         }
     }
 
@@ -70,11 +92,13 @@ enum ShortcutAction: Hashable, Sendable {
             return String(localized: "Retry Last Transcription")
         case .cancelRecorder:
             return String(localized: "Cancel Recording")
+        case .splitInstruction:
+            return "指令切分"
         case .openQuickHistory:
             return String(localized: "Open Quick History")
         case .quickAddToDictionary:
             return String(localized: "Quick Add to Dictionary")
-        case .mode(let id):
+        case .mode(let id), .recorderPanelSwitchMode(let id):
             if let config = ModeManager.shared.getConfiguration(with: id) {
                 return String(format: String(localized: "%@ Mode"), config.name)
             }
@@ -102,7 +126,8 @@ enum ShortcutAction: Hashable, Sendable {
     ]
 
     static let recorderPanelStoredActions: [Self] = [
-        .cancelRecorder
+        .cancelRecorder,
+        .splitInstruction,
     ]
 
     static let legacyKeyboardShortcutActions: [Self] = [
@@ -112,6 +137,7 @@ enum ShortcutAction: Hashable, Sendable {
         .pasteLastEnhancement,
         .retryLastTranscription,
         .cancelRecorder,
+        .splitInstruction,
         .openQuickHistory,
         .quickAddToDictionary,
     ]

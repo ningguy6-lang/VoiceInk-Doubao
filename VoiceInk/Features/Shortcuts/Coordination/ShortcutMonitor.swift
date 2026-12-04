@@ -719,6 +719,77 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         }
     }
 
+    private func isInRecordingChordAction(_ action: ShortcutAction) -> Bool {
+        switch action {
+        case .splitInstruction, .recorderPanelSwitchMode:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func matchesInRecordingChord(
+        _ shortcut: Shortcut,
+        action: ShortcutAction,
+        kind: EventKind,
+        inputCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        if matchesInput(shortcut, kind: kind, inputCode: inputCode, modifierFlags: modifierFlags) {
+            return true
+        }
+
+        guard let recordingShortcut = heldRecordingShortcut(), isShortcutPressed(recordingShortcut) else {
+            return false
+        }
+
+        // Allow extra modifiers from the currently held recording shortcut (e.g. holding Fn + pressing ⌥T).
+        let extraRecordingModifiers = recordingShortcut.modifierFlags.subtracting(shortcut.modifierFlags)
+        if !extraRecordingModifiers.isEmpty,
+            matchesInput(
+                shortcut,
+                kind: kind,
+                inputCode: inputCode,
+                modifierFlags: modifierFlags.subtracting(extraRecordingModifiers)
+            )
+        {
+            return true
+        }
+
+        // While holding a pure-modifier recording key (e.g. Right ⌥ / Right ⌘ / Fn / Right ⌃),
+        // tapping the primary key of a mode shortcut or split-instruction shortcut triggers it directly
+        // as long as that keyCode is unambiguous and not an exact match for another panel shortcut.
+        guard kind == .keyDown,
+            shortcut.kind == .key,
+            shortcut.keyCode == inputCode,
+            recordingShortcut.isModifierOnly,
+            !recordingShortcut.modifierFlags.isEmpty
+        else {
+            return false
+        }
+
+        let actualFlags = Shortcut.normalizedModifierFlags(modifierFlags, forKeyCode: inputCode)
+        guard actualFlags == recordingShortcut.modifierFlags else {
+            return false
+        }
+
+        let hasExactOtherMatch = shortcuts.contains { otherAction, otherState in
+            otherAction != action
+                && matchesInput(otherState.shortcut, kind: kind, inputCode: inputCode, modifierFlags: modifierFlags)
+        }
+        guard !hasExactOtherMatch else { return false }
+
+        let matchingChordCount = shortcuts.reduce(into: 0) { count, entry in
+            if isInRecordingChordAction(entry.key),
+                entry.value.shortcut.kind == .key,
+                entry.value.shortcut.keyCode == inputCode
+            {
+                count += 1
+            }
+        }
+        return matchingChordCount == 1
+    }
+
     private func matchesShortcut(
         _ shortcut: Shortcut,
         action: ShortcutAction,
@@ -726,6 +797,16 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         inputCode: UInt16,
         modifierFlags: NSEvent.ModifierFlags
     ) -> Bool {
+        if isInRecordingChordAction(action) {
+            return matchesInRecordingChord(
+                shortcut,
+                action: action,
+                kind: kind,
+                inputCode: inputCode,
+                modifierFlags: modifierFlags
+            )
+        }
+
         guard action == .cancelRecorder || action == .recorderPanelEscape else {
             return matchesInput(shortcut, kind: kind, inputCode: inputCode, modifierFlags: modifierFlags)
         }

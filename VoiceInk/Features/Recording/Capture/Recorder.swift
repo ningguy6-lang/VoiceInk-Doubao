@@ -31,6 +31,10 @@ class Recorder: NSObject, ObservableObject {
         didSet { recorder?.onAudioChunk = onAudioChunk }
     }
 
+    var recordedDurationSeconds: TimeInterval {
+        recorder?.recordedDurationSeconds ?? 0
+    }
+
     enum RecorderError: Error {
         case couldNotStartRecording
         case noUsableMicrophone(internalMicrophoneBlockedByClosedLid: Bool)
