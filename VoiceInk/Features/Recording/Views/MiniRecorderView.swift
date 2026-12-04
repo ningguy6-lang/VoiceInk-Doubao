@@ -11,11 +11,11 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
 
     // MARK: - Layout Constants
 
-    private let controlBarHeight: CGFloat = 40
-    private let compactWidth: CGFloat = 184
-    private let expandedWidth: CGFloat = 300
+    private let controlBarHeight: CGFloat = 42
+    private let compactWidth: CGFloat = 248
+    private let expandedWidth: CGFloat = 336
     private let assistantWidth: CGFloat = 520
-    private let compactCornerRadius: CGFloat = 20
+    private let compactCornerRadius: CGFloat = 21
     private let expandedCornerRadius: CGFloat = 14
 
     // true when live transcript is streaming in during recording
@@ -69,9 +69,10 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
 
             RecorderModeButton(
                 buttonSize: 22,
-                padding: EdgeInsets()
+                padding: EdgeInsets(),
+                showsModeName: true
             )
-            .padding(.trailing, 12)
+            .padding(.trailing, 10)
         }
         .frame(height: controlBarHeight)
     }

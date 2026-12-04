@@ -26,7 +26,7 @@ struct HistorySearchHeader<Accessory: View>: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            TextField("Search transcriptions...", text: $searchText)
+            TextField("搜索历史转写内容…", text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .focused(searchFocus)
@@ -71,9 +71,9 @@ struct HistoryEmptyState: View {
             Image(systemName: hasSearchQuery ? "magnifyingglass" : "text.bubble")
                 .font(.system(size: 28))
                 .foregroundStyle(AppTheme.Text.muted)
-            Text(hasSearchQuery ? "No matching transcriptions" : "No transcriptions yet")
+            Text(hasSearchQuery ? "没有匹配的转写记录" : "暂无历史转写记录")
                 .font(.system(size: 14, weight: .medium))
-            Text(hasSearchQuery ? "Try another search term." : emptyMessage)
+            Text(hasSearchQuery ? "请尝试其他关键词。" : emptyMessage)
                 .font(.system(size: 12))
                 .foregroundStyle(AppTheme.Text.secondary)
             Spacer()

@@ -13,7 +13,7 @@ struct ModeSettingsPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text("Modes Settings")
+                Text("模式优先级排序")
                     .font(.headline)
                     .fontWeight(.semibold)
                     .foregroundColor(.primary)
@@ -28,17 +28,17 @@ struct ModeSettingsPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.escape, modifiers: [])
-                .help("Close")
+                .help("关闭")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
             .overlay(Divider().opacity(0.5), alignment: .bottom)
 
             HStack {
-                Text("Reorder Modes")
+                Text("拖动调整匹配顺序")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    + Text(" (drag to reorder)")
+                    + Text("（越靠上越优先匹配应用/网站）")
                     .font(.system(size: 12))
                     .foregroundStyle(.tertiary)
                 Spacer()

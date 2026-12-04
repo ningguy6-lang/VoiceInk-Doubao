@@ -1,8 +1,15 @@
 import AppKit
 import SwiftUI
 
+enum CloudProviderCapabilityFilter {
+    case all
+    case transcriptionOnly
+    case enhancementOnly
+}
+
 struct CloudProviderManagementView: View {
     let selectedProviderID: String?
+    var capabilityFilter: CloudProviderCapabilityFilter = .all
     let onSelectProvider: (ProviderDescriptor) -> Void
 
     private var providerDescriptors: [ProviderDescriptor] {
@@ -42,12 +49,22 @@ struct CloudProviderManagementView: View {
             )
         }
 
+        let filteredDescriptors: [ProviderDescriptor]
+        switch capabilityFilter {
+        case .all:
+            filteredDescriptors = descriptors
+        case .transcriptionOnly:
+            filteredDescriptors = descriptors.filter(\.hasTranscription)
+        case .enhancementOnly:
+            filteredDescriptors = descriptors.filter(\.hasEnhancement)
+        }
+
         let preferredOrder = [
             "Doubao", "DeepSeek", "Groq", "Cerebras", "Gemini", "OpenAI", "OpenRouter", "Anthropic", "Mistral",
             "Deepgram", "ElevenLabs", "Soniox", "Speechmatics", "AssemblyAI", "xAI", "Cartesia", "Zoom Scribe",
         ]
 
-        return descriptors.sorted { first, second in
+        return filteredDescriptors.sorted { first, second in
             let firstIndex = preferredOrder.firstIndex(of: first.displayName) ?? Int.max
             let secondIndex = preferredOrder.firstIndex(of: second.displayName) ?? Int.max
             if firstIndex != secondIndex { return firstIndex < secondIndex }
@@ -55,17 +72,36 @@ struct CloudProviderManagementView: View {
         }
     }
 
+    private var sectionTitle: String {
+        switch capabilityFilter {
+        case .all:
+            return "云端服务商"
+        case .transcriptionOnly:
+            return "云端语音识别服务商"
+        case .enhancementOnly:
+            return "云端 AI 大模型服务商"
+        }
+    }
+
+    private var sectionSubtitle: String {
+        switch capabilityFilter {
+        case .all:
+            return "点击任一服务商即可配置 API 密钥与可用模型。"
+        case .transcriptionOnly:
+            return "将语音实时或离线转为文字（如豆包语音、Groq Whisper、OpenAI、Deepgram 等）。"
+        case .enhancementOnly:
+            return "用于 AI 润色、自动翻译、语音问答、语音指令及录音中指令切分（如 DeepSeek、Gemini、OpenAI、Claude 等）。"
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Cloud Providers")
-                    .font(.system(size: 15, weight: .semibold))
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("Cloud providers process audio and text under their own privacy policies.")
-                        .foregroundStyle(.secondary)
-                    Link("Learn more", destination: URL(string: "https://tryvoiceink.com/privacy")!)
-                }
-                .font(.caption)
+                Text(sectionTitle)
+                    .font(.system(size: 14.5, weight: .semibold))
+                Text(sectionSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             ForEach(providerDescriptors) { descriptor in

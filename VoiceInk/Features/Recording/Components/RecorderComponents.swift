@@ -249,28 +249,99 @@ struct RecorderModeButton: View {
     @ObservedObject private var modeManager = ModeManager.shared
     let buttonSize: CGFloat
     let padding: EdgeInsets
+    let showsModeName: Bool
 
     @State private var isPopoverPresented = false
     @State private var isHoveringButton: Bool = false
     @State private var isHoveringPopover: Bool = false
     @State private var dismissWorkItem: DispatchWorkItem?
 
-    init(buttonSize: CGFloat = 28, padding: EdgeInsets = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 7)) {
+    init(
+        buttonSize: CGFloat = 28,
+        padding: EdgeInsets = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 7),
+        showsModeName: Bool = false
+    ) {
         self.buttonSize = buttonSize
         self.padding = padding
+        self.showsModeName = showsModeName
+    }
+
+    private var activeConfig: ModeConfig? {
+        modeManager.currentEffectiveConfiguration
+    }
+
+    private var workflowDotColor: Color {
+        guard let activeConfig else { return .white.opacity(0.4) }
+        return activeConfig.workflowKind == .dictation ? .white.opacity(0.65) : activeConfig.workflowKind.tintColor
     }
 
     var body: some View {
-        RecorderToggleButton(
-            isEnabled: !modeManager.enabledConfigurations.isEmpty,
-            icon: modeManager.enabledConfigurations.isEmpty
-                ? "square.grid.2x2" : (modeManager.currentEffectiveConfiguration?.icon.value ?? "square.grid.2x2"),
-            disabled: modeManager.enabledConfigurations.isEmpty
-        ) {
-            isPopoverPresented.toggle()
+        Group {
+            if showsModeName {
+                Button {
+                    isPopoverPresented.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(workflowDotColor)
+                            .frame(width: 5.5, height: 5.5)
+
+                        if let activeConfig {
+                            ModeIconView(
+                                icon: activeConfig.icon,
+                                size: activeConfig.icon.kind == .emoji ? 12 : 11,
+                                color: .white.opacity(0.9)
+                            )
+                            .frame(width: 14, height: 14)
+
+                            Text(activeConfig.name)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: 74, alignment: .leading)
+                        } else {
+                            Text("无模式")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule().fill(Color.white.opacity(isHoveringButton ? 0.18 : 0.11))
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(modeManager.enabledConfigurations.isEmpty)
+            } else {
+                ZStack(alignment: .bottomTrailing) {
+                    RecorderToggleButton(
+                        isEnabled: !modeManager.enabledConfigurations.isEmpty,
+                        icon: modeManager.enabledConfigurations.isEmpty
+                            ? "square.grid.2x2" : (activeConfig?.icon.value ?? "square.grid.2x2"),
+                        disabled: modeManager.enabledConfigurations.isEmpty
+                    ) {
+                        isPopoverPresented.toggle()
+                    }
+                    .frame(width: buttonSize)
+
+                    if let activeConfig, activeConfig.workflowKind != .dictation {
+                        Circle()
+                            .fill(activeConfig.workflowKind.tintColor)
+                            .frame(width: 6, height: 6)
+                            .overlay(Circle().stroke(Color.black, lineWidth: 1))
+                            .offset(x: 2, y: 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
         }
-        .frame(width: buttonSize)
         .padding(padding)
+        .help(activeConfig.map { "当前模式：\($0.name)（点击或悬停切换）" } ?? "选择模式")
         .onHover {
             isHoveringButton = $0
             syncPopoverVisibility()

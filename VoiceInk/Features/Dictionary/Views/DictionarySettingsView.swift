@@ -6,24 +6,18 @@ struct DictionarySettingsView: View {
     @State private var isSettingsPresented = false
     @AppStorage(AutoLearnSettings.hasFailureKey) private var hasAutoLearnFailure = false
     private let dictionaryInfoMessage: LocalizedStringKey =
-        "Word Replacements run after transcription. Vocabulary helps supported transcription models and AI enhancement recognize names, technical terms, and unique spellings."
+        "「自动替换词」会在识别后自动纠正固定错词或缩写；「专业词库」帮助语音识别和 AI 后处理准确保留人名、项目名与专业术语。"
 
     enum DictionarySection: String, CaseIterable, Hashable {
-        case replacements = "Word Replacements"
-        case spellings = "Vocabulary"
+        case replacements = "自动替换词"
+        case spellings = "专业词库"
 
         var description: String {
             switch self {
             case .spellings:
-                return String(
-                    localized:
-                        "Vocabulary helps supported transcription models and AI enhancement preserve important names, technical terms, and unique spellings."
-                )
+                return "帮助语音识别与 AI 后处理准确识别人名、技术术语与专有拼写。"
             case .replacements:
-                return String(
-                    localized:
-                        "Word Replacements run after transcription to replace misheard words, phrases, abbreviations, or boilerplate text."
-                )
+                return "转写结束后自动把常识别错的词语、缩写或口头禅替换为目标文本。"
             }
         }
 
@@ -69,7 +63,7 @@ struct DictionarySettingsView: View {
 
     private var headerSection: some View {
         AppScreenHeader(
-            title: "Dictionary",
+            title: "词典与替换",
             infoMessage: dictionaryInfoMessage,
             infoURL: "https://tryvoiceink.com/docs/auto-learn-dictionary"
         ) {
@@ -77,7 +71,7 @@ struct DictionarySettingsView: View {
                 if hasAutoLearnFailure {
                     AppIconButton(
                         systemName: "exclamationmark.triangle.fill",
-                        help: "Dictionary Auto Learn failed"
+                        help: "自动学习词典出现异常"
                     ) {
                         isSettingsPresented = true
                     }
@@ -90,7 +84,7 @@ struct DictionarySettingsView: View {
     private var settingsButton: some View {
         AppIconButton(
             systemName: "gearshape.fill",
-            help: "Dictionary Settings"
+            help: "词典与自动学习设置"
         ) {
             isSettingsPresented.toggle()
         }

@@ -49,15 +49,15 @@ struct DashboardInsightsView: View {
                     .frame(width: 36, height: 36)
             }
             .buttonStyle(DashboardInsightButtonStyle())
-            .help("Back to dashboard")
-            .accessibilityLabel("Back to dashboard")
+            .help("返回历史记录")
+            .accessibilityLabel("返回历史记录")
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("VoiceInk Insights")
-                    .font(.system(size: 26, weight: .bold))
+                Text("使用统计洞察")
+                    .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(AppTheme.Text.primary)
 
-                Text("A closer look at your VoiceInk usage.")
+                Text("深入了解你的语音转写效率、活跃时段与模型耗时表现。")
                     .font(.system(size: 13))
                     .foregroundStyle(AppTheme.Text.secondary)
             }

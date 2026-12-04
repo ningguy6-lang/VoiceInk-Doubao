@@ -2,28 +2,36 @@ import OSLog
 import SwiftUI
 
 enum ViewType: String, CaseIterable, Identifiable {
-    case dashboard = "Dashboard"
     case modes = "Modes"
-    case models = "AI Models"
-    case transcribeAudio = "Transcribe Audio"
+    case shortcuts = "Shortcuts"
     case history = "History"
-    case audio = "Audio"
+    case transcribeAudio = "Transcribe Audio"
+    case models = "AI Models"
     case dictionary = "Dictionary"
+    case audio = "Audio"
     case settings = "Settings"
 
     var id: String { rawValue }
+
+    static func resolve(destination: String) -> ViewType? {
+        if destination == "Dashboard" {
+            return .modes
+        }
+        return ViewType(rawValue: destination)
+    }
 }
 
 final class MainWindowNavigation: ObservableObject {
     static let shared = MainWindowNavigation()
 
-    @Published var selectedView: ViewType = .dashboard
+    @Published var selectedView: ViewType = .modes
     @Published var dictionarySettingsRequested = false
+    @Published var focusedModeId: UUID?
 
     private init() {}
 
     func navigate(to destination: String) {
-        guard let viewType = ViewType(rawValue: destination) else {
+        guard let viewType = ViewType.resolve(destination: destination) else {
             return
         }
 
@@ -32,6 +40,11 @@ final class MainWindowNavigation: ObservableObject {
 
     func navigate(to destination: ViewType) {
         selectedView = destination
+    }
+
+    func openMode(_ modeId: UUID) {
+        focusedModeId = modeId
+        navigate(to: .modes)
     }
 
     func openDictionarySettings() {
@@ -51,8 +64,7 @@ struct ContentView: View {
 
             detailContent
         }
-        .frame(width: AppWindowLayout.width)
-        .frame(minHeight: AppWindowLayout.minimumHeight)
+        .frame(minWidth: AppWindowLayout.minimumWidth, minHeight: AppWindowLayout.minimumHeight)
         .onAppear {
             logger.notice("ContentView appeared")
         }
@@ -90,20 +102,20 @@ struct ContentView: View {
     @ViewBuilder
     private func detailView(for viewType: ViewType) -> some View {
         switch viewType {
-        case .dashboard:
-            DashboardView()
-        case .models:
-            ModelManagementView()
-        case .transcribeAudio:
-            AudioTranscribeView()
-        case .history:
-            HistoryView()
-        case .audio:
-            AudioSetupView()
-        case .dictionary:
-            DictionarySettingsView()
         case .modes:
             ModeView()
+        case .shortcuts:
+            ShortcutsHubView()
+        case .history:
+            HistoryView()
+        case .transcribeAudio:
+            AudioTranscribeView()
+        case .models:
+            ModelManagementView()
+        case .dictionary:
+            DictionarySettingsView()
+        case .audio:
+            AudioSetupView()
         case .settings:
             SettingsView()
         }

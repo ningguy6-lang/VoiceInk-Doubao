@@ -10,43 +10,52 @@ struct AudioSetupView: View {
     @State private var refreshIconRotation = 0.0
 
     var body: some View {
-        Form {
-            Section {
-                inputSettingsRows
-            } header: {
-                Text("Audio Input")
+        VStack(spacing: 0) {
+            AppScreenHeader(
+                title: "麦克风与音频",
+                infoMessage: "管理默认录音麦克风、自动切换优先级、录音提示音以及录音期间的媒体控制策略。"
+            ) {
+                EmptyView()
             }
 
-            if usesPriorityOrder {
+            Form {
                 Section {
-                    priorityOrderRows
+                    inputSettingsRows
                 } header: {
-                    Text("Priority Order")
+                    Text("音频输入")
+                }
+
+                if usesPriorityOrder {
+                    Section {
+                        priorityOrderRows
+                    } header: {
+                        Text("麦克风优先级")
+                    }
+                }
+
+                Section {
+                    CustomSoundSettingsView()
+                } header: {
+                    Text("录音提示音")
+                }
+
+                Section {
+                    Toggle("录音时静音系统音频", isOn: $mediaController.isSystemMuteEnabled)
+
+                    Toggle("录音时暂停正在播放的媒体", isOn: $playbackController.isPauseMediaEnabled)
+
+                    LabeledContent("恢复播放延迟") {
+                        resumeDelayMenu
+                            .disabled(!canEditResumeDelay)
+                    }
+                    .foregroundStyle(canEditResumeDelay ? .primary : .secondary)
+                } header: {
+                    Text("录音期间行为")
                 }
             }
-
-            Section {
-                CustomSoundSettingsView()
-            } header: {
-                Text("Recording Sounds")
-            }
-
-            Section {
-                Toggle("Mute Audio While Recording", isOn: $mediaController.isSystemMuteEnabled)
-
-                Toggle("Pause Media While Recording", isOn: $playbackController.isPauseMediaEnabled)
-
-                LabeledContent("Resume Delay") {
-                    resumeDelayMenu
-                        .disabled(!canEditResumeDelay)
-                }
-                .foregroundStyle(canEditResumeDelay ? .primary : .secondary)
-            } header: {
-                Text("Recording Behavior")
-            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .onAppear {
             if !usesPriorityOrder {
                 microphoneSourceBeforePriorityOrder = currentMicrophoneSource
@@ -56,14 +65,14 @@ struct AudioSetupView: View {
 
     @ViewBuilder
     private var inputSettingsRows: some View {
-        Picker("Microphone Mode", selection: inputRouteSelection) {
-            Text("Selected Microphone").tag(InputRoute.singleMicrophone)
-            Text("Priority Order").tag(InputRoute.priorityOrder)
+        Picker("麦克风模式", selection: inputRouteSelection) {
+            Text("指定单一麦克风").tag(InputRoute.singleMicrophone)
+            Text("按优先级自动切换").tag(InputRoute.priorityOrder)
         }
         .pickerStyle(.menu)
 
         if !usesPriorityOrder {
-            Picker("Microphone", selection: microphoneSourceSelection) {
+            Picker("录音麦克风", selection: microphoneSourceSelection) {
                 Text(systemDefaultSourceTitle).tag(MicrophoneSourceSelection.systemDefault)
 
                 ForEach(audioDeviceManager.availableDevices, id: \.uid) { device in
@@ -81,14 +90,14 @@ struct AudioSetupView: View {
             refreshMicrophones()
         } label: {
             Label {
-                Text("Refresh Microphones")
+                Text("刷新麦克风列表")
             } icon: {
                 Image(systemName: "arrow.clockwise")
                     .rotationEffect(.degrees(refreshIconRotation))
             }
         }
         .buttonStyle(.borderless)
-        .help("Refresh Microphones")
+        .help("重新扫描系统音频输入设备")
     }
 
     @ViewBuilder

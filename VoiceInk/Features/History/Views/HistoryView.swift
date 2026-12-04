@@ -22,6 +22,15 @@ struct HistoryView: View {
     @State private var paginationCursor: PaginationCursor?
     @State private var isViewCurrentlyVisible = false
 
+    // Merged efficiency statistics & insights state
+    @State private var statsSummary: DashboardStatsSummary = DashboardStatsCache.shared.currentSummary() ?? .empty
+    @State private var hasLoadedStats = DashboardStatsCache.shared.currentSummary() != nil
+    @State private var isInsightsPresented = false
+    @State private var selectedInsightPeriod: DashboardInsightPeriod = .allTime
+    @State private var isModelUsagePanelPresented = false
+    @State private var isModelPerformancePanelPresented = false
+    @State private var statsLoadTask: Task<Void, Never>?
+
     private let exportService = VoiceInkCSVExportService()
     private let pageSize = 20
 
@@ -70,14 +79,36 @@ struct HistoryView: View {
             }
         }
 
-        // Fetch one extra row so the UI can determine whether another page exists.
         descriptor.fetchLimit = pageSize + 1
-
         return descriptor
     }
 
     private var allSelected: Bool {
         !displayedTranscriptions.isEmpty && displayedTranscriptions.allSatisfy { selectedTranscriptions.contains($0) }
+    }
+
+    private var allTimeSaved: TimeInterval {
+        DashboardTimeSaving.timeSaved(words: statsSummary.totalWords, duration: statsSummary.totalDuration)
+    }
+
+    private var selectedTotals: DashboardMetricTotals {
+        statsSummary.totals(for: selectedInsightPeriod)
+    }
+
+    private var selectedTimeSavedSummary: DashboardTimeSavedSummary {
+        DashboardTimeSavedSummary(
+            timeSaved: DashboardTimeSaving.timeSaved(words: selectedTotals.words, duration: selectedTotals.duration),
+            wordCount: selectedTotals.words,
+            sessionCount: selectedTotals.count
+        )
+    }
+
+    private var selectedPeakHours: DashboardPeakHoursSummary {
+        statsSummary.peakHours(for: selectedInsightPeriod)
+    }
+
+    private var isPeakHoursLocked: Bool {
+        selectedTotals.duration < (30 * 60) || !selectedPeakHours.hasData
     }
 
     private func openDetail(_ transcription: Transcription) {
@@ -96,14 +127,16 @@ struct HistoryView: View {
 
     var body: some View {
         ZStack {
-            // Keep the list mounted so returning from details preserves its scroll position.
             historyContent
-                .opacity(detailTranscription == nil ? 1 : 0)
-                .allowsHitTesting(detailTranscription == nil)
-                .disabled(detailTranscription != nil)
-                .accessibilityHidden(detailTranscription != nil)
+                .opacity(detailTranscription == nil && !isInsightsPresented ? 1 : 0)
+                .allowsHitTesting(detailTranscription == nil && !isInsightsPresented)
+                .disabled(detailTranscription != nil || isInsightsPresented)
+                .accessibilityHidden(detailTranscription != nil || isInsightsPresented)
 
-            if let transcription = detailTranscription {
+            if isInsightsPresented {
+                insightsContent
+                    .transition(.opacity)
+            } else if let transcription = detailTranscription {
                 TranscriptionDetailView(
                     transcription: transcription,
                     isInfoPresented: $isShowingInfo,
@@ -118,6 +151,7 @@ struct HistoryView: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: detailTranscription?.id)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isInsightsPresented)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
         .sidePanel(
@@ -129,34 +163,49 @@ struct HistoryView: View {
         ) {
             panelContent
         }
+        .sidePanel(isPresented: $isModelPerformancePanelPresented) {
+            ModelPerformancePanel(
+                summaries: statsSummary.modelPerformance(for: selectedInsightPeriod)
+            ) {
+                isModelPerformancePanelPresented = false
+            }
+        }
+        .sidePanel(isPresented: $isModelUsagePanelPresented) {
+            ModelUsagePanel(
+                summary: statsSummary.modelUsage(for: selectedInsightPeriod)
+            ) {
+                isModelUsagePanelPresented = false
+            }
+        }
         .onExitCommand {
             if isShowingInfo {
                 isShowingInfo = false
             } else if activePanel != nil {
                 activePanel = nil
+            } else if isInsightsPresented {
+                isInsightsPresented = false
             } else if detailTranscription != nil {
                 closeDetail()
             }
         }
-        .alert("Delete Selected Items?", isPresented: $showDeleteConfirmation) {
-            Button("Delete", role: .destructive) {
+        .alert("删除所选记录？", isPresented: $showDeleteConfirmation) {
+            Button("删除", role: .destructive) {
                 deleteSelectedTranscriptions()
             }
-            Button("Cancel", role: .cancel) {}
+            Button("取消", role: .cancel) {}
         } message: {
-            Text(
-                String(
-                    localized:
-                        "This action cannot be undone. Are you sure you want to delete \(selectedTranscriptions.count) items?"
-                ))
+            Text("确定要删除已选中的 \(selectedTranscriptions.count) 条转写记录吗？此操作无法撤销。")
         }
         .onAppear {
             isViewCurrentlyVisible = true
             isSearchFocused = true
             Task { await loadInitialContent() }
+            refreshStats(force: !hasLoadedStats)
         }
         .onDisappear {
             isViewCurrentlyVisible = false
+            statsLoadTask?.cancel()
+            statsLoadTask = nil
         }
         .onChange(of: searchText) { _, _ in
             Task {
@@ -171,17 +220,63 @@ struct HistoryView: View {
                     resetPagination()
                     await loadInitialContent()
                 }
+                refreshStats(force: true)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sessionMetricsDidChange)) { _ in
+            DashboardStatsCache.shared.markStale()
+            if isViewCurrentlyVisible {
+                refreshStats(force: true)
             }
         }
     }
 
+    // MARK: - Insights Overlay
+
+    private var insightsContent: some View {
+        ZStack {
+            AppTheme.Insights.page
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+
+            ScrollView {
+                DashboardInsightsView(
+                    selectedPeriod: $selectedInsightPeriod,
+                    dailyActivityPoints: statsSummary.dailyActivity(for: selectedInsightPeriod),
+                    allTimeDailyActivityPoints: statsSummary.allTimeDailyActivity,
+                    peakHoursSummary: selectedPeakHours,
+                    isPeakHoursLocked: isPeakHoursLocked,
+                    timeSavedSummary: selectedTimeSavedSummary,
+                    modelUsage: statsSummary.modelUsage(for: selectedInsightPeriod),
+                    modelPerformanceSummaries: statsSummary.modelPerformance(for: selectedInsightPeriod),
+                    onBack: { isInsightsPresented = false },
+                    onViewModelUsage: { isModelUsagePanelPresented = true },
+                    onViewModelPerformance: { isModelPerformancePanelPresented = true }
+                )
+                .padding(.horizontal, 28)
+                .padding(.vertical, 24)
+                .frame(maxWidth: 920)
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    // MARK: - History Content
+
     private var historyContent: some View {
         QuickPanelScaffold {
             if displayedTranscriptions.isEmpty && !isLoading {
-                HistoryEmptyState(
-                    hasSearchQuery: !searchText.isEmpty,
-                    emptyMessage: "Your transcription history will appear here"
-                )
+                VStack(spacing: 0) {
+                    if searchText.isEmpty {
+                        historyStatsSummaryBar
+                            .padding(.horizontal, HistoryLayout.listInset)
+                            .padding(.top, HistoryLayout.listTopInset)
+                    }
+                    HistoryEmptyState(
+                        hasSearchQuery: !searchText.isEmpty,
+                        emptyMessage: "录音转写记录与处理结果会显示在这里"
+                    )
+                }
             } else {
                 historyList
             }
@@ -192,8 +287,6 @@ struct HistoryView: View {
         }
     }
 
-    // MARK: - Search Header
-
     private var searchHeader: some View {
         HistorySearchHeader(
             searchText: $searchText,
@@ -201,40 +294,130 @@ struct HistoryView: View {
             isSearching: isLoading
         ) {
             Spacer()
-            HistoryIconButton(systemName: "gearshape", help: "History settings") {
+
+            Button {
+                isInsightsPresented = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chart.line.uptrend.xyaxis")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("详细洞察")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(AppTheme.Surface.control.opacity(0.8))
+                )
+                .overlay(
+                    Capsule().strokeBorder(AppTheme.Border.control.opacity(0.45), lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(statsSummary.totalCount == 0)
+            .opacity(statsSummary.totalCount == 0 ? 0.45 : 1)
+            .help("查看时间节省、热力图与各模型耗时洞察")
+
+            HistoryIconButton(systemName: "gearshape", help: "历史与音频清理设置") {
                 activePanel = .settings
             }
         }
     }
 
+    private var historyStatsSummaryBar: some View {
+        HStack(spacing: 10) {
+            statTile(
+                icon: "clock.badge.checkmark",
+                tint: Color(nsColor: .systemGreen),
+                label: "累计节省时间",
+                value: hasLoadedStats
+                    ? (statsSummary.totalCount > 0 ? Formatters.formattedSavedTime(allTimeSaved) : "0 分钟")
+                    : "计算中…"
+            )
+
+            statTile(
+                icon: "text.word.spacing",
+                tint: Color(nsColor: .systemBlue),
+                label: "累计转写字数",
+                value: hasLoadedStats ? Formatters.formattedCompactNumber(statsSummary.totalWords) : "—"
+            )
+
+            statTile(
+                icon: "waveform",
+                tint: Color(nsColor: .systemIndigo),
+                label: "累计录音次数",
+                value: hasLoadedStats ? "\(Formatters.formattedNumber(statsSummary.totalCount)) 次" : "—"
+            )
+
+            statTile(
+                icon: "flame.fill",
+                tint: Color(nsColor: .systemOrange),
+                label: "近 7 天活跃",
+                value: hasLoadedStats ? "\(Formatters.formattedNumber(statsSummary.recentSevenDayCount)) 次" : "—"
+            )
+        }
+        .padding(.bottom, 6)
+    }
+
+    private func statTile(icon: String, tint: Color, label: String, value: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 30, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(tint.opacity(0.13))
+                )
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HistoryCardBackground())
+    }
+
     private var selectionBar: some View {
         HStack(spacing: 8) {
             if !selectedTranscriptions.isEmpty {
-                Text(String(format: String(localized: "%lld selected"), Int64(selectedTranscriptions.count)))
+                Text("已选 \(selectedTranscriptions.count) 项")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(AppTheme.Text.secondary)
 
                 Spacer(minLength: 8)
 
-                HistoryCommandButton("Analyze", systemImage: "chart.bar.xaxis") {
+                HistoryCommandButton("AI 分析", systemImage: "chart.bar.xaxis") {
                     activePanel = .analysis
                 }
 
-                HistoryCommandButton("Export", systemImage: "square.and.arrow.up") {
+                HistoryCommandButton("导出 CSV", systemImage: "square.and.arrow.up") {
                     exportService.exportTranscriptionsToCSV(transcriptions: Array(selectedTranscriptions))
                 }
 
-                HistoryCommandButton("Delete", systemImage: "trash", isDestructive: true) {
+                HistoryCommandButton("删除", systemImage: "trash", isDestructive: true) {
                     showDeleteConfirmation = true
                 }
             }
 
             if allSelected {
-                HistoryCommandButton("Deselect All") {
+                HistoryCommandButton("取消全选") {
                     selectedTranscriptions.removeAll()
                 }
             } else {
-                HistoryCommandButton("Select All") {
+                HistoryCommandButton("全选") {
                     Task { await selectAllTranscriptions() }
                 }
                 .disabled(displayedTranscriptions.isEmpty)
@@ -248,10 +431,12 @@ struct HistoryView: View {
         .frame(height: HistoryLayout.actionBarHeight)
     }
 
-    // MARK: - History List
-
     private var historyList: some View {
         HistoryList {
+            if searchText.isEmpty {
+                historyStatsSummaryBar
+            }
+
             ForEach(displayedTranscriptions) { transcription in
                 HistoryTranscriptionRow(
                     transcription: transcription,
@@ -264,7 +449,7 @@ struct HistoryView: View {
             }
 
             if hasMoreContent {
-                HistoryCommandButton("Load More") {
+                HistoryCommandButton("加载更多") {
                     Task { await loadMoreContent() }
                 }
                 .disabled(isLoading)
@@ -287,6 +472,26 @@ struct HistoryView: View {
                 .id(selectedTranscriptions.count)
             case .settings:
                 HistorySettingsPanel(onClose: { self.activePanel = nil })
+            }
+        }
+    }
+
+    // MARK: - Stats Loading
+
+    private func refreshStats(force: Bool) {
+        if !force, hasLoadedStats, !DashboardStatsCache.shared.shouldRefreshSnapshotAutomatically() {
+            return
+        }
+
+        statsLoadTask?.cancel()
+        let container = modelContext.container
+        statsLoadTask = Task {
+            guard let summary = try? await DashboardStatsLoader.load(from: container) else { return }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                statsSummary = summary
+                _ = DashboardStatsCache.shared.update(summary)
+                hasLoadedStats = true
             }
         }
     }
@@ -374,6 +579,7 @@ struct HistoryView: View {
                 try modelContext.save()
                 NotificationCenter.default.post(name: .transcriptionDeleted, object: nil)
                 await loadInitialContent()
+                refreshStats(force: true)
             } catch {
                 print("Error saving deletion: \(error.localizedDescription)")
                 await loadInitialContent()

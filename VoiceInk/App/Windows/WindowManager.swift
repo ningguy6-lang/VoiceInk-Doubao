@@ -2,8 +2,11 @@ import AppKit
 import SwiftUI
 
 enum AppWindowLayout {
-    static let width: CGFloat = 950
-    static let minimumHeight: CGFloat = 750
+    static let minimumWidth: CGFloat = 980
+    static let defaultWidth: CGFloat = 1180
+    static let minimumHeight: CGFloat = 700
+    static let defaultHeight: CGFloat = 760
+    static let width: CGFloat = defaultWidth
 }
 
 enum AppWindowID {
@@ -88,8 +91,8 @@ class WindowManager: NSObject {
         window.level = .normal
         window.isOpaque = false
         window.isMovableByWindowBackground = false
-        window.minSize = NSSize(width: AppWindowLayout.width, height: AppWindowLayout.minimumHeight)
-        window.maxSize = NSSize(width: AppWindowLayout.width, height: CGFloat.greatestFiniteMagnitude)
+        window.minSize = NSSize(width: AppWindowLayout.minimumWidth, height: AppWindowLayout.minimumHeight)
+        window.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         window.setFrameAutosaveName(Self.mainWindowAutosaveName)
         applyInitialPlacementIfNeeded(to: window)
         registerMainWindowIfNeeded(window)
@@ -154,16 +157,19 @@ class WindowManager: NSObject {
 
     private func enforceMainWindowFrameIfNeeded(on window: NSWindow, preserveRestoredOrigin: Bool) {
         let currentFrame = window.frame
-        guard currentFrame.width != AppWindowLayout.width || currentFrame.height < AppWindowLayout.minimumHeight else {
+        let needsWidthUpgrade = currentFrame.width < AppWindowLayout.minimumWidth
+        let needsHeightUpgrade = currentFrame.height < AppWindowLayout.minimumHeight
+        guard needsWidthUpgrade || needsHeightUpgrade else {
             return
         }
 
-        let height = max(currentFrame.height, AppWindowLayout.minimumHeight)
-        let x = preserveRestoredOrigin ? currentFrame.origin.x : currentFrame.midX - (AppWindowLayout.width / 2)
+        let width = needsWidthUpgrade ? AppWindowLayout.defaultWidth : currentFrame.width
+        let height = needsHeightUpgrade ? AppWindowLayout.defaultHeight : currentFrame.height
+        let x = preserveRestoredOrigin ? currentFrame.origin.x : currentFrame.midX - (width / 2)
         let frame = NSRect(
             x: x,
             y: currentFrame.maxY - height,
-            width: AppWindowLayout.width,
+            width: width,
             height: height
         )
         window.setFrame(frame, display: true)

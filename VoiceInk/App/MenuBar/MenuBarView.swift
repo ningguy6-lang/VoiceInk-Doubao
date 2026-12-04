@@ -28,13 +28,13 @@ struct MenuBarView: View {
 
     private var onboardingMenu: some View {
         Group {
-            Button("Complete Onboarding") {
+            Button("完成初始化引导") {
                 showMainWindow()
             }
 
             Divider()
 
-            Button("Quit VoiceInk") {
+            Button("退出 VoiceInk") {
                 NSApplication.shared.terminate(nil)
             }
         }
@@ -42,7 +42,7 @@ struct MenuBarView: View {
 
     private var completedOnboardingMenu: some View {
         Group {
-            Button("Toggle Recorder") {
+            Button("打开 / 隐藏录音悬浮条") {
                 recorderUIManager.handleToggleRecorderPanelNotification()
             }
 
@@ -54,30 +54,36 @@ struct MenuBarView: View {
                         modeManager.setActiveConfiguration(config)
                     } label: {
                         let isActive = modeManager.currentEffectiveConfiguration?.id == config.id
-                        Text(isActive ? "\(config.name)  ✓" : config.name)
+                        let shortcutSuffix = ShortcutStore.shortcut(for: .mode(config.id)).map { "  [\($0.displayString)]" } ?? ""
+                        let checkSuffix = isActive ? "  ✓" : ""
+                        Text("\(config.name)\(shortcutSuffix)\(checkSuffix)")
                     }
                 }
 
                 if modeManager.enabledConfigurations.isEmpty {
-                    Text("No modes available")
+                    Text("暂无可用模式")
                         .foregroundColor(.secondary)
                 }
 
                 Divider()
 
-                Button("Manage Modes") {
-                    showMainWindowAndNavigate(to: "Modes")
+                Button("打开工作台…") {
+                    showMainWindowAndNavigate(to: .modes)
                 }
 
-                Button("Manage Models") {
-                    showMainWindowAndNavigate(to: "AI Models")
+                Button("管理快捷键…") {
+                    showMainWindowAndNavigate(to: .shortcuts)
+                }
+
+                Button("管理模型中心…") {
+                    showMainWindowAndNavigate(to: .models)
                 }
             } label: {
                 HStack {
                     Image(systemName: "sparkles.square.fill.on.square")
                         .font(.system(size: 11, weight: .medium))
                     let activeMode = modeManager.currentEffectiveConfiguration
-                    Text(String(format: String(localized: "Mode: %@"), activeMode?.name ?? String(localized: "None")))
+                    Text("当前模式：\(activeMode?.name ?? "未选择")")
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10))
                 }
@@ -94,14 +100,14 @@ struct MenuBarView: View {
                 }
 
                 if audioDeviceManager.availableDevices.isEmpty {
-                    Text("No devices available")
+                    Text("未检测到麦克风设备")
                         .foregroundColor(.secondary)
                 }
             } label: {
                 HStack {
                     Image(systemName: "mic.fill")
                         .font(.system(size: 11, weight: .medium))
-                    Text("Audio Input")
+                    Text("麦克风输入")
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10))
                 }
@@ -109,7 +115,7 @@ struct MenuBarView: View {
 
             Divider()
 
-            Button("Retry Last Transcription") {
+            Button("重新识别上次录音") {
                 LastTranscriptionService.retryLastTranscription(
                     from: engine.modelContext,
                     transcriptionModelManager: transcriptionModelManager,
@@ -118,17 +124,23 @@ struct MenuBarView: View {
                 )
             }
 
-            Button("Copy Last Transcription") {
+            Button("复制上次识别结果") {
                 LastTranscriptionService.copyLastTranscription(from: engine.modelContext)
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
 
-            Button("Quick History") {
+            Button("快速历史记录") {
                 menuBarManager.openQuickHistory()
             }
             .keyboardShortcut("h", modifiers: [.command, .shift])
 
-            Button(menuBarManager.isMenuBarOnly ? "Show Dock Icon" : "Hide Dock Icon") {
+            Button("打开历史与统计…") {
+                showMainWindowAndNavigate(to: .history)
+            }
+
+            Divider()
+
+            Button(menuBarManager.isMenuBarOnly ? "显示程序坞图标" : "隐藏程序坞图标") {
                 let shouldShowMainWindow = menuBarManager.isMenuBarOnly
                 menuBarManager.toggleMenuBarOnly()
 
@@ -139,7 +151,7 @@ struct MenuBarView: View {
             .keyboardShortcut("d", modifiers: [.command, .shift])
 
             Toggle(
-                "Launch at Login",
+                "登录时自动启动",
                 isOn: Binding(
                     get: { launchAtLoginManager.isEnabled },
                     set: { launchAtLoginManager.setEnabled($0) }
@@ -149,12 +161,12 @@ struct MenuBarView: View {
 
             Divider()
 
-            Button("Settings") {
-                showMainWindowAndNavigate(to: "Settings")
+            Button("偏好设置…") {
+                showMainWindowAndNavigate(to: .settings)
             }
             .keyboardShortcut(",", modifiers: .command)
 
-            Button("Quit VoiceInk") {
+            Button("退出 VoiceInk") {
                 NSApplication.shared.terminate(nil)
             }
         }
@@ -173,7 +185,7 @@ struct MenuBarView: View {
         }
     }
 
-    private func showMainWindowAndNavigate(to destination: String) {
+    private func showMainWindowAndNavigate(to destination: ViewType) {
         mainWindowNavigation.navigate(to: destination)
         showMainWindow()
     }

@@ -1,6 +1,37 @@
 import Foundation
 
-struct ModeConfigDraft {
+struct ModeConfigDraft: Equatable {
+    static func == (lhs: ModeConfigDraft, rhs: ModeConfigDraft) -> Bool {
+        lhs.id == rhs.id
+            && lhs.name == rhs.name
+            && lhs.icon == rhs.icon
+            && lhs.appConfigs == rhs.appConfigs
+            && lhs.websiteConfigs == rhs.websiteConfigs
+            && lhs.triggerGroups == rhs.triggerGroups
+            && lhs.triggerWords == rhs.triggerWords
+            && lhs.isAIEnhancementEnabled == rhs.isAIEnhancementEnabled
+            && lhs.selectedPromptId == rhs.selectedPromptId
+            && lhs.selectedTranscriptionModelName == rhs.selectedTranscriptionModelName
+            && lhs.isRealtimeTranscriptionEnabled == rhs.isRealtimeTranscriptionEnabled
+            && lhs.selectedLanguage == rhs.selectedLanguage
+            && lhs.zoomTextPolishingEnabled == rhs.zoomTextPolishingEnabled
+            && lhs.isTextFormattingEnabled == rhs.isTextFormattingEnabled
+            && lhs.useClipboardContext == rhs.useClipboardContext
+            && lhs.useSelectedTextContext == rhs.useSelectedTextContext
+            && lhs.useScreenCapture == rhs.useScreenCapture
+            && lhs.selectedAIProvider == rhs.selectedAIProvider
+            && lhs.selectedAIModel == rhs.selectedAIModel
+            && lhs.targetTranslationLanguage == rhs.targetTranslationLanguage
+            && lhs.outputMode == rhs.outputMode
+            && lhs.autoSendKey == rhs.autoSendKey
+            && lhs.customCommandSourceKind == rhs.customCommandSourceKind
+            && lhs.customCommand == rhs.customCommand
+            && lhs.customScriptFilePath == rhs.customScriptFilePath
+            && lhs.customScriptArguments == rhs.customScriptArguments
+            && lhs.appleShortcutName == rhs.appleShortcutName
+            && lhs.appleShortcutOutputHandling == rhs.appleShortcutOutputHandling
+            && lhs.isDefault == rhs.isDefault
+    }
     var id: UUID
     var name: String
     var icon: ModeIcon

@@ -1,7 +1,33 @@
-import Carbon.HIToolbox
 import Cocoa
 import SwiftData
 import SwiftUI
+
+private enum SettingsTab: String, CaseIterable, Identifiable {
+    case pasting
+    case interface
+    case general
+    case diagnostics
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pasting: return "粘贴与输出"
+        case .interface: return "外观与录音条"
+        case .general: return "通用与备份"
+        case .diagnostics: return "诊断与信息"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .pasting: return "doc.on.clipboard"
+        case .interface: return "macwindow"
+        case .general: return "gearshape"
+        case .diagnostics: return "stethoscope"
+        }
+    }
+}
 
 @MainActor
 struct SettingsView: View {
@@ -12,10 +38,11 @@ struct SettingsView: View {
     @EnvironmentObject private var recorderUIManager: RecorderUIManager
     @EnvironmentObject private var transcriptionModelManager: TranscriptionModelManager
     @EnvironmentObject private var enhancementService: AIEnhancementService
+    @EnvironmentObject private var mainWindowNavigation: MainWindowNavigation
     @ObservedObject private var launchAtLoginManager = LaunchAtLoginManager.shared
     @ObservedObject private var mediaController = MediaController.shared
     @ObservedObject private var playbackController = PlaybackController.shared
-    @ObservedObject private var modeManager = ModeManager.shared
+
     @AppStorage(OnboardingSettings.completedV2Key) private var hasCompletedOnboardingV2 = true
     @AppStorage("restoreClipboardAfterPaste") private var restoreClipboardAfterPaste = true
     @AppStorage("clipboardRestoreDelay") private var clipboardRestoreDelay = 2.0
@@ -27,380 +54,37 @@ struct SettingsView: View {
         .systemValue
     @AppStorage(RecorderDisplaySettingsKeys.showLiveTranscript) private var showLiveTranscript = true
     @AppStorage(FinishAndSendSettings.key) private var finishAndSendKey = FinishAndSendKey.none.rawValue
+
+    @State private var selectedTab: SettingsTab = .pasting
     @State private var showResetOnboardingAlert = false
     @State private var showLanguageRestartAlert = false
-    @State private var cancelRecordingShortcutRecorderResetID = 0
-    @State private var splitInstructionShortcutRecorderResetID = 0
     @State private var isImportingSettings = false
     @State private var showFullBackup = false
-
     @State private var isRestoreClipboardExpanded = false
+    @State private var isSystemInfoCopied = false
 
     var body: some View {
-        Form {
-            Section {
-                LabeledContent("Primary Shortcut") {
-                    HStack(spacing: 8) {
-                        Spacer()
-                        shortcutModePicker(binding: $recordingShortcutManager.primaryRecordingShortcutMode)
-                        ShortcutRecorder(action: .primaryRecording) {
-                            recordingShortcutManager.primaryRecordingShortcut = .custom
-                            recordingShortcutManager.updateShortcutStatus()
-                        }
-                        .controlSize(.small)
-                    }
-                }
+        VStack(spacing: 0) {
+            headerSection
 
-                if recordingShortcutManager.secondaryRecordingShortcut != .none {
-                    LabeledContent("Secondary Shortcut") {
-                        HStack(spacing: 8) {
-                            Spacer()
-                            shortcutModePicker(binding: $recordingShortcutManager.secondaryRecordingShortcutMode)
-                            ShortcutRecorder(action: .secondaryRecording) {
-                                recordingShortcutManager.secondaryRecordingShortcut = .custom
-                                recordingShortcutManager.updateShortcutStatus()
-                            }
-                            .controlSize(.small)
-                            Button {
-                                withAnimation { recordingShortcutManager.secondaryRecordingShortcut = .none }
-                            } label: {
-                                Image(systemName: "minus.circle.fill")
-                                    .foregroundColor(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+            tabSwitcherBar
 
-                if recordingShortcutManager.secondaryRecordingShortcut == .none {
-                    Button("Add Second Shortcut") {
-                        withAnimation { recordingShortcutManager.secondaryRecordingShortcut = .custom }
-                    }
-                }
-
-            } header: {
-                HStack(spacing: 4) {
-                    Text("Shortcuts")
-                    InfoTip("Supports keyboard combinations and mouse buttons.")
+            Form {
+                switch selectedTab {
+                case .pasting:
+                    pastingSection
+                case .interface:
+                    interfaceSection
+                case .general:
+                    generalSection
+                    backupSection
+                case .diagnostics:
+                    diagnosticsSection
                 }
             }
-
-            Section {
-                if modeManager.enabledConfigurations.isEmpty {
-                    Text("尚未启用任何后处理模式。")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(modeManager.enabledConfigurations) { mode in
-                        HStack(spacing: 10) {
-                            ModeIconView(icon: mode.icon, size: mode.icon.kind == .emoji ? 16 : 13)
-                                .frame(width: 24, height: 24)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(AppTheme.Surface.control)
-                                )
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(mode.name)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .lineLimit(1)
-
-                                    if mode.isDefault {
-                                        Text("默认")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(
-                                                Capsule().fill(AppTheme.Surface.control)
-                                            )
-                                    }
-                                }
-
-                                Text(mode.postProcessingBadgeLabel(prompts: enhancementService.allPrompts))
-                                    .font(.caption)
-                                    .foregroundStyle(mode.workflowKind == .dictation ? Color.secondary : mode.workflowKind.tintColor)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer(minLength: 8)
-
-                            ShortcutRecorder(
-                                action: .mode(mode.id),
-                                emptyTitle: "绑定快捷键",
-                                showsClearButton: true
-                            )
-                            .controlSize(.small)
-                        }
-                    }
-                }
-
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        ShortcutRecorder(
-                            action: .splitInstruction,
-                            defaultShortcut: ShortcutAction.defaultSplitInstructionShortcut,
-                            emptyTitle: "点击绑定",
-                            showsClearButton: true
-                        )
-                        .id(splitInstructionShortcutRecorderResetID)
-                        .controlSize(.small)
-
-                        Button {
-                            ShortcutStore.removeShortcutStorage(for: .splitInstruction)
-                            splitInstructionShortcutRecorderResetID += 1
-                        } label: {
-                            Image(systemName: "arrow.counterclockwise")
-                        }
-                        .buttonStyle(.plain)
-                        .help("恢复默认（⌥I）")
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("录音中指令切分键")
-                        InfoTip("按住录音快捷键说话时加按此键（默认 ⌥I），前面说的话会作为待处理正文，后面说的话自动作为对前文的口语 AI 指令；再按一次可取消切分。")
-                    }
-                }
-
-                Button {
-                    ModeSetupNavigator.openModesSettings()
-                } label: {
-                    Label("新建或管理后处理模式…", systemImage: "slider.horizontal.3")
-                }
-            } header: {
-                HStack(spacing: 4) {
-                    Text("不同快捷键对应不同后处理")
-                    InfoTip("为每个模式绑定独立全局快捷键后，按下对应快捷键会直接录音并执行该模式的后处理；按住主录音键说话时加按对应字母也可中途直接切换模式。")
-                }
-            } footer: {
-                Text(
-                    "按住录音快捷键说话时，加按其他模式的字母可直接切换后处理，加按「指令切分键」（默认 ⌥I）可将后文转为对前文的 AI 指令。模式快捷键沿用主快捷键手势（当前：\(recordingShortcutManager.primaryRecordingShortcutMode.displayName)）。"
-                )
-            }
-
-            Section("Additional Shortcuts") {
-                LabeledContent("Paste Last Transcription (Original)") {
-                    ShortcutRecorder(action: .pasteLastTranscription) {
-                        recordingShortcutManager.updateShortcutStatus()
-                    }
-                    .controlSize(.small)
-                }
-
-                LabeledContent("Paste Last Transcription (Enhanced)") {
-                    ShortcutRecorder(action: .pasteLastEnhancement) {
-                        recordingShortcutManager.updateShortcutStatus()
-                    }
-                    .controlSize(.small)
-                }
-
-                LabeledContent("Retry Last Transcription") {
-                    ShortcutRecorder(action: .retryLastTranscription) {
-                        recordingShortcutManager.updateShortcutStatus()
-                    }
-                    .controlSize(.small)
-                }
-
-                LabeledContent {
-                    HStack(spacing: 8) {
-                        ShortcutRecorder(
-                            action: .cancelRecorder,
-                            defaultShortcut: Self.defaultCancelRecordingShortcut
-                        )
-                        .id(cancelRecordingShortcutRecorderResetID)
-                        .controlSize(.small)
-
-                        Button {
-                            RecorderPanelShortcutManager.resetEscapeConfirmationHint()
-                            ShortcutStore.setShortcut(nil, for: .cancelRecorder)
-                            cancelRecordingShortcutRecorderResetID += 1
-                        } label: {
-                            Image(systemName: "arrow.counterclockwise")
-                        }
-                        .buttonStyle(.plain)
-                        .help("Reset to default")
-                    }
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("Cancel Recording")
-                        InfoTip(
-                            "The assigned shortcut cancels the recording. Resetting restores the default double-Escape behavior."
-                        )
-                    }
-                }
-
-            }
-
-            Section("Pasting") {
-                Picker(selection: $finishAndSendKey) {
-                    ForEach(FinishAndSendKey.allCases, id: \.self) { key in
-                        Text(key.displayName).tag(key.rawValue)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("Auto Send")
-                        InfoTip("Press Return while recording to stop and deliver the result. VoiceInk will then paste the result and press the selected key to send it. Choose None to disable this feature.")
-                    }
-                }
-
-                ExpandableSettingsRow(
-                    isExpanded: $isRestoreClipboardExpanded,
-                    isEnabled: $restoreClipboardAfterPaste,
-                    label: "Keep Clipboard Content",
-                    infoMessage:
-                        "Default and AppleScript temporarily use the clipboard to paste transcription. When enabled, this restores your previous clipboard content after the selected delay. Both typing methods leave the clipboard unchanged."
-                ) {
-                    Picker("Restore Delay", selection: $clipboardRestoreDelay) {
-                        Text("250ms").tag(0.25)
-                        Text("500ms").tag(0.5)
-                        Text("1s").tag(1.0)
-                        Text("2s").tag(2.0)
-                        Text("3s").tag(3.0)
-                        Text("4s").tag(4.0)
-                        Text("5s").tag(5.0)
-                    }
-                }
-                .disabled(!(PasteMethod(rawValue: pasteMethodRawValue)?.usesClipboard ?? true))
-
-                Toggle(isOn: $smartPunctuationEnabled) {
-                    HStack(spacing: 4) {
-                        Text("Smart Punctuation")
-                        InfoTip(LocalizedStringKey("Adjust capitalization, punctuation, and spacing to fit the surrounding text when pasting. If context is unavailable, your text is pasted unchanged."))
-                    }
-                }
-
-                Picker(selection: $pasteMethodRawValue) {
-                    ForEach(PasteMethod.allCases) { method in
-                        Text(method.displayName).tag(method.rawValue)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("Paste Method")
-                        InfoTip(
-                            "Default uses Cmd+V. AppleScript offers another way to paste. Direct Typing enters text without using the clipboard and may not work in every app. Remote Desktop Typing is for remote desktops and virtual machines. Characters it cannot type are simplified or skipped."
-                        )
-                    }
-                }
-                .pickerStyle(.menu)
-                .onChange(of: pasteMethodRawValue) { _, newValue in
-                    guard let method = PasteMethod(rawValue: newValue) else {
-                        pasteMethodRawValue = PasteMethod.standard.rawValue
-                        return
-                    }
-                    PasteMethod.setCurrent(method)
-                }
-            }
-
-            Section("Interface") {
-                Picker("Appearance", selection: $appAppearancePreference) {
-                    ForEach(AppAppearancePreference.allCases) { preference in
-                        Text(preference.displayName).tag(preference)
-                    }
-                }
-                .pickerStyle(.menu)
-                .onChange(of: appAppearancePreference) { _, newValue in
-                    newValue.apply()
-                }
-
-                Picker("Language", selection: $appLanguagePreference) {
-                    ForEach(AppLanguagePreference.availableOptions) { option in
-                        Text(option.displayName).tag(option.id)
-                    }
-                }
-                .pickerStyle(.menu)
-                .onChange(of: appLanguagePreference) { oldValue, newValue in
-                    guard oldValue != newValue else { return }
-                    let normalizedValue = AppLanguagePreference.normalizedRawValue(newValue)
-                    if normalizedValue != newValue {
-                        appLanguagePreference = normalizedValue
-                        return
-                    }
-                    AppLanguagePreference.apply(rawValue: normalizedValue)
-                    showLanguageRestartAlert = true
-                }
-
-                Picker("Recorder Style", selection: $recorderUIManager.recorderPanelStyle) {
-                    ForEach(RecorderPanelStyle.allCases) { style in
-                        Text(style.displayName).tag(style)
-                    }
-                }
-                .pickerStyle(.menu)
-
-                Toggle(isOn: $showLiveTranscript) {
-                    HStack(spacing: 4) {
-                        Text("Live Text Display")
-                        InfoTip("Shows live text while recording with realtime models.")
-                    }
-                }
-            }
-
-            Section("General") {
-                Toggle("Hide Dock Icon", isOn: $menuBarManager.isMenuBarOnly)
-
-                Toggle(
-                    String(localized: "Launch at Login"),
-                    isOn: Binding(
-                        get: { launchAtLoginManager.isEnabled },
-                        set: { launchAtLoginManager.setEnabled($0) }
-                    )
-                )
-                .disabled(launchAtLoginManager.isUpdating)
-
-                Button("Reset Onboarding") {
-                    showResetOnboardingAlert = true
-                }
-            }
-
-            Section {
-                LabeledContent(backupText("Full backup")) {
-                    Button(backupText("Back up or restore…")) { showFullBackup = true }
-                }
-                LabeledContent("Export Settings") {
-                    Button("Export") {
-                        Task {
-                            await ImportExportService.shared.exportSettings(
-                                enhancementService: enhancementService,
-                                recordingShortcutManager: recordingShortcutManager,
-                                menuBarManager: menuBarManager,
-                                mediaController: mediaController,
-                                playbackController: playbackController,
-                                recorderUIManager: recorderUIManager,
-                                modelContext: modelContext
-                            )
-                        }
-                    }
-                }
-
-                LabeledContent("Import Settings") {
-                    Button("Import") {
-                        guard !isImportingSettings else { return }
-                        isImportingSettings = true
-                        Task { @MainActor in
-                            defer { isImportingSettings = false }
-                            await ImportExportService.shared.importSettings(
-                                enhancementService: enhancementService,
-                                recordingShortcutManager: recordingShortcutManager,
-                                menuBarManager: menuBarManager,
-                                mediaController: mediaController,
-                                playbackController: playbackController,
-                                recorderUIManager: recorderUIManager,
-                                modelContext: modelContext,
-                                transcriptionModelManager: transcriptionModelManager
-                            )
-                        }
-                    }
-                    .disabled(isImportingSettings)
-                }
-            } header: {
-                Text("Backup")
-            } footer: {
-                Text(backupText("Use a full backup to move all your data. Settings JSON can be imported by category."))
-            }
-
-            Section("Diagnostics") {
-                DiagnosticsSettingsView()
-            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
         }
-        .formStyle(.grouped)
         .sheet(isPresented: $showFullBackup) {
             FullBackupView {
                 guard engine.recordingState == .idle, !AudioTranscriptionManager.shared.isProcessingQueue else {
@@ -412,38 +96,291 @@ struct SettingsView: View {
                 try modelContext.save()
             }
         }
-        .scrollContentBackground(.hidden)
-        .alert("Reset Onboarding", isPresented: $showResetOnboardingAlert) {
-            Button("Cancel", role: .cancel) {}
-            Button("Reset", role: .destructive) {
+        .alert("重置新手引导？", isPresented: $showResetOnboardingAlert) {
+            Button("取消", role: .cancel) {}
+            Button("重置", role: .destructive) {
                 DispatchQueue.main.async {
                     hasCompletedOnboardingV2 = false
                 }
             }
         } message: {
-            Text("You'll see the introduction screens again the next time you launch the app.")
+            Text("下次打开应用时将重新展示引导流程，你的模式与数据不会被清除。")
         }
-        .alert("Restart VoiceInk to Apply Language", isPresented: $showLanguageRestartAlert) {
-            Button("OK", role: .cancel) {}
+        .alert("重启 VoiceInk 以应用语言设置", isPresented: $showLanguageRestartAlert) {
+            Button("好的", role: .cancel) {}
         } message: {
-            Text("Your language change will take full effect after you quit and reopen VoiceInk.")
+            Text("退出并重新打开 VoiceInk 后，语言更改将完全生效。")
         }
     }
 
-    private static let defaultCancelRecordingShortcut = Shortcut.key(
-        keyCode: UInt16(kVK_Escape),
-        modifierFlags: []
-    )
+    // MARK: - Header & Tab Bar
 
-    @ViewBuilder
-    private func shortcutModePicker(binding: Binding<RecordingShortcutManager.Mode>) -> some View {
-        Picker("", selection: binding) {
-            ForEach(RecordingShortcutManager.Mode.allCases, id: \.self) { mode in
-                Text(mode.displayName).tag(mode)
+    private var headerSection: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("偏好设置")
+                    .font(.system(size: 20, weight: .bold))
+                Text("按场景分类管理粘贴策略、界面录音条、备份与系统诊断。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button {
+                mainWindowNavigation.navigate(to: .shortcuts)
+            } label: {
+                Label("快捷键已整合至「快捷键」", systemImage: "command")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+    }
+
+    private var tabSwitcherBar: some View {
+        HStack(spacing: 8) {
+            ForEach(SettingsTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab.iconName)
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(tab.title)
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(
+                        AppMaterialCardBackground(isSelected: isSelected, cornerRadius: 18)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 6)
+    }
+
+    // MARK: - Pasting Tab
+
+    private var pastingSection: some View {
+        Section {
+            Picker(selection: $finishAndSendKey) {
+                ForEach(FinishAndSendKey.allCases, id: \.self) { key in
+                    Text(key.displayName).tag(key.rawValue)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("录音按回车自动发送")
+                    InfoTip("录音过程中直接按下 Return，停止录音并粘贴结果后会自动再按下此处选择的发送按键。选「None」关闭。")
+                }
+            }
+
+            ExpandableSettingsRow(
+                isExpanded: $isRestoreClipboardExpanded,
+                isEnabled: $restoreClipboardAfterPaste,
+                label: "粘贴后恢复原剪贴板内容",
+                infoMessage: "默认与 AppleScript 粘贴会临时占用剪贴板；开启后将在指定延迟后恢复你原有的剪贴板内容。"
+            ) {
+                Picker("恢复延迟", selection: $clipboardRestoreDelay) {
+                    Text("250ms").tag(0.25)
+                    Text("500ms").tag(0.5)
+                    Text("1s").tag(1.0)
+                    Text("2s").tag(2.0)
+                    Text("3s").tag(3.0)
+                    Text("4s").tag(4.0)
+                    Text("5s").tag(5.0)
+                }
+            }
+            .disabled(!(PasteMethod(rawValue: pasteMethodRawValue)?.usesClipboard ?? true))
+
+            Toggle(isOn: $smartPunctuationEnabled) {
+                HStack(spacing: 4) {
+                    Text("智能标点与空格衔接")
+                    InfoTip("粘贴时根据光标前后文自动微调大小写、标点与空格；无法读取上下文时保持原文不变。")
+                }
+            }
+
+            Picker(selection: $pasteMethodRawValue) {
+                ForEach(PasteMethod.allCases) { method in
+                    Text(method.displayName).tag(method.rawValue)
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("文本输入方式")
+                    InfoTip("默认使用 ⌘V 粘贴；AppleScript 为备用粘贴方案；直接键入不修改剪贴板但部分应用可能不支持；远程桌面键入适合虚拟机/远程桌面。")
+                }
+            }
+            .pickerStyle(.menu)
+            .onChange(of: pasteMethodRawValue) { _, newValue in
+                guard let method = PasteMethod(rawValue: newValue) else {
+                    pasteMethodRawValue = PasteMethod.standard.rawValue
+                    return
+                }
+                PasteMethod.setCurrent(method)
+            }
+        } header: {
+            Text("粘贴与输出策略")
+        }
+    }
+
+    // MARK: - Interface Tab
+
+    private var interfaceSection: some View {
+        Section {
+            Picker("外观主题", selection: $appAppearancePreference) {
+                ForEach(AppAppearancePreference.allCases) { preference in
+                    Text(preference.displayName).tag(preference)
+                }
+            }
+            .pickerStyle(.menu)
+            .onChange(of: appAppearancePreference) { _, newValue in
+                newValue.apply()
+            }
+
+            Picker("界面语言", selection: $appLanguagePreference) {
+                ForEach(AppLanguagePreference.availableOptions) { option in
+                    Text(option.displayName).tag(option.id)
+                }
+            }
+            .pickerStyle(.menu)
+            .onChange(of: appLanguagePreference) { oldValue, newValue in
+                guard oldValue != newValue else { return }
+                let normalizedValue = AppLanguagePreference.normalizedRawValue(newValue)
+                if normalizedValue != newValue {
+                    appLanguagePreference = normalizedValue
+                    return
+                }
+                AppLanguagePreference.apply(rawValue: normalizedValue)
+                showLanguageRestartAlert = true
+            }
+
+            Picker("录音悬浮条样式", selection: $recorderUIManager.recorderPanelStyle) {
+                ForEach(RecorderPanelStyle.allCases) { style in
+                    Text(style.displayName).tag(style)
+                }
+            }
+            .pickerStyle(.menu)
+
+            Toggle(isOn: $showLiveTranscript) {
+                HStack(spacing: 4) {
+                    Text("录音时显示实时字幕")
+                    InfoTip("使用流式语音识别模型时，在录音条上方实时预览转写文本。")
+                }
+            }
+        } header: {
+            Text("外观与录音悬浮条")
+        }
+    }
+
+    // MARK: - General & Backup Tab
+
+    private var generalSection: some View {
+        Section("常规") {
+            Toggle("隐藏程序坞图标（仅保留菜单栏）", isOn: $menuBarManager.isMenuBarOnly)
+
+            Toggle(
+                "登录 macOS 时自动启动",
+                isOn: Binding(
+                    get: { launchAtLoginManager.isEnabled },
+                    set: { launchAtLoginManager.setEnabled($0) }
+                )
+            )
+            .disabled(launchAtLoginManager.isUpdating)
+
+            LabeledContent("新手引导") {
+                Button("重新查看引导") {
+                    showResetOnboardingAlert = true
+                }
             }
         }
-        .labelsHidden()
-        .fixedSize()
+    }
+
+    private var backupSection: some View {
+        Section {
+            LabeledContent("完整备份与迁移") {
+                Button("备份或恢复…") { showFullBackup = true }
+            }
+
+            LabeledContent("导出配置 JSON") {
+                Button("导出") {
+                    Task {
+                        await ImportExportService.shared.exportSettings(
+                            enhancementService: enhancementService,
+                            recordingShortcutManager: recordingShortcutManager,
+                            menuBarManager: menuBarManager,
+                            mediaController: mediaController,
+                            playbackController: playbackController,
+                            recorderUIManager: recorderUIManager,
+                            modelContext: modelContext
+                        )
+                    }
+                }
+            }
+
+            LabeledContent("导入配置 JSON") {
+                Button("导入") {
+                    guard !isImportingSettings else { return }
+                    isImportingSettings = true
+                    Task { @MainActor in
+                        defer { isImportingSettings = false }
+                        await ImportExportService.shared.importSettings(
+                            enhancementService: enhancementService,
+                            recordingShortcutManager: recordingShortcutManager,
+                            menuBarManager: menuBarManager,
+                            mediaController: mediaController,
+                            playbackController: playbackController,
+                            recorderUIManager: recorderUIManager,
+                            modelContext: modelContext,
+                            transcriptionModelManager: transcriptionModelManager
+                        )
+                    }
+                }
+                .disabled(isImportingSettings)
+            }
+        } header: {
+            Text("备份与同步")
+        } footer: {
+            Text("完整备份支持一键迁移历史、模式、词典与设置；JSON 适合按类别导出或分享配置。")
+        }
+    }
+
+    // MARK: - Diagnostics Tab
+
+    private var diagnosticsSection: some View {
+        Group {
+            Section("运行诊断") {
+                DiagnosticsSettingsView()
+            }
+
+            Section("系统环境信息") {
+                LabeledContent("复制系统诊断摘要") {
+                    Button {
+                        SystemInfoService.shared.copySystemInfoToClipboard()
+                        isSystemInfoCopied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            isSystemInfoCopied = false
+                        }
+                    } label: {
+                        Label(
+                            isSystemInfoCopied ? "已复制" : "复制系统信息",
+                            systemImage: isSystemInfoCopied ? "checkmark" : "doc.on.doc"
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

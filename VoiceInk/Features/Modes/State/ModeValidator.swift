@@ -29,34 +29,23 @@ enum ModeValidationError: Error, Identifiable {
     var localizedDescription: String {
         switch self {
         case .emptyName:
-            return String(localized: "Mode name cannot be empty.")
+            return "模式名称不能为空。"
         case .missingTranscriptionModel:
-            return String(localized: "A transcription model must be selected.")
+            return "请先选择一个语音识别模型。"
         case .missingEnhancementModel:
-            return String(localized: "Enter a model ID for AI enhancement.")
+            return "请填写 AI 后处理模型 ID。"
         case .missingAIProviderForWorkflow(let workflowTitle):
-            return "「\(workflowTitle)」需要先在「AI 模型」页面连接通用大语言模型（如 DeepSeek、OpenAI、Gemini、Ollama 等）。"
+            return "「\(workflowTitle)」需要先在「模型中心」连接通用大语言模型（如 DeepSeek、OpenAI、Gemini、Ollama 等）。"
         case .emptyCustomCommand:
             return "请先选择快捷指令、本地脚本文件，或填写要执行的脚本代码。"
         case .missingScriptFile(let path):
             return "所选脚本文件不存在：\(path)"
         case .duplicateName(let name):
-            return String(
-                format: String(localized: "A mode with the name '%@' already exists."),
-                name
-            )
+            return "已存在名为「\(name)」的模式，请更换名称。"
         case .duplicateAppTrigger(let appName, let modeName):
-            return String(
-                format: String(localized: "The app '%@' is already configured in the '%@' mode."),
-                appName,
-                modeName
-            )
+            return "应用「\(appName)」已被模式「\(modeName)」占用。"
         case .duplicateWebsiteTrigger(let website, let modeName):
-            return String(
-                format: String(localized: "The website '%@' is already configured in the '%@' mode."),
-                website,
-                modeName
-            )
+            return "网站「\(website)」已被模式「\(modeName)」占用。"
         }
     }
 }

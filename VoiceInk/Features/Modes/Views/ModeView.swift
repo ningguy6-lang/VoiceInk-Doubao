@@ -7,7 +7,6 @@ extension View {
         alignment: Alignment = .center,
         @ViewBuilder placeholder: () -> Content
     ) -> some View {
-
         ZStack(alignment: alignment) {
             placeholder().opacity(shouldShow ? 1 : 0)
             self
@@ -67,17 +66,14 @@ struct ModeView: View {
     @EnvironmentObject private var enhancementService: AIEnhancementService
     @EnvironmentObject private var aiService: AIService
     @EnvironmentObject private var transcriptionModelManager: TranscriptionModelManager
-    @State private var activePanel: PanelType?
-    @State private var panelID = UUID()
+    @EnvironmentObject private var recordingShortcutManager: RecordingShortcutManager
+    @EnvironmentObject private var mainWindowNavigation: MainWindowNavigation
 
-    private enum PanelType {
-        case configuration(ConfigurationMode)
-        case settings
-    }
-
-    private var isPanelOpen: Bool {
-        activePanel != nil
-    }
+    @State private var selectedModeId: UUID?
+    @State private var creatingMode: ConfigurationMode?
+    @State private var creatingSessionID = UUID()
+    @State private var isReorderPanelPresented = false
+    @State private var shortcutRefreshToken = 0
 
     private var recommendedBlueprints: [QuickModeBlueprint] {
         QuickModeBlueprint.featuredCards.filter { blueprint in
@@ -85,142 +81,78 @@ struct ModeView: View {
         }
     }
 
-    private var headerControls: some View {
-        HStack(spacing: 8) {
-            addModeMenu
-            settingsButton
+    private var selectedConfig: ModeConfig? {
+        if let selectedModeId,
+            let match = modeManager.configurations.first(where: { $0.id == selectedModeId })
+        {
+            return match
         }
+        return modeManager.currentEffectiveConfiguration ?? modeManager.configurations.first
     }
 
-    private var addModeMenu: some View {
-        Menu {
-            Button {
-                openPanel(mode: .add)
-            } label: {
-                Label("新建空白模式", systemImage: "plus")
-            }
-
-            Divider()
-
-            ForEach(QuickModeBlueprint.allCases) { blueprint in
-                Button {
-                    openPanel(mode: .addFromBlueprint(blueprint))
-                } label: {
-                    Label(blueprint.menuTitle, systemImage: blueprint.workflow.iconName)
-                }
-            }
-        } label: {
-            Image(systemName: "plus.circle.fill")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundColor(.primary.opacity(0.7))
-                .frame(width: 40, height: 40)
-                .background(
-                    AppCardBackground(isSelected: false, cornerRadius: AppTheme.Radius.pill)
-                )
+    private var primaryShortcutLabel: String {
+        if recordingShortcutManager.primaryRecordingShortcut == .custom,
+            let shortcut = ShortcutStore.shortcut(for: .primaryRecording)
+        {
+            return shortcut.displayString
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Add a new mode")
-        .accessibilityLabel("Add a new mode")
+        return "未设置"
     }
 
-    private var settingsButton: some View {
-        AppIconButton(
-            systemName: "gearshape.fill",
-            help: "Modes Settings"
-        ) {
-            openSettingsPanel()
-        }
+    private var splitShortcutLabel: String {
+        _ = shortcutRefreshToken
+        return ShortcutAction.effectiveSplitInstructionShortcut()?.displayString ?? "未设置"
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            AppScreenHeader(
-                title: "Modes",
-                infoMessage: "Modes help you set up VoiceInk for different writing tasks, workflows, and scenarios.",
-                infoURL: "https://tryvoiceink.com/docs/modes"
-            ) {
-                headerControls
-            }
+            workspaceHeader
 
-            Group {
-                GeometryReader { geometry in
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            if modeManager.configurations.isEmpty {
-                                VStack(spacing: 24) {
-                                    Spacer()
-                                        .frame(height: geometry.size.height * 0.2)
+            if modeManager.configurations.isEmpty && creatingMode == nil {
+                emptyWorkspaceView
+            } else {
+                modeSelectorRail
 
-                                    VStack(spacing: 16) {
-                                        Image(systemName: "square.grid.2x2.fill")
-                                            .font(.system(size: 48, weight: .regular))
-                                            .foregroundColor(.secondary.opacity(0.6))
+                Divider().opacity(0.45)
 
-                                        VStack(spacing: 8) {
-                                            Text("Create your first mode")
-                                                .font(.system(size: 20, weight: .medium))
-                                                .foregroundColor(.primary)
-
-                                            Text(
-                                                "Set how VoiceInk transcribes and formats your speech, then start dictating in any app."
-                                            )
-                                            .font(.system(size: 14))
-                                            .foregroundColor(.secondary)
-                                            .multilineTextAlignment(.center)
-                                            .lineSpacing(2)
-                                        }
-                                    }
-
-                                    Spacer()
-                                }
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: geometry.size.height)
-                            } else {
-                                VStack(alignment: .leading, spacing: 18) {
-                                    shortcutWorkflowBanner
-
-                                    ModeConfigurationsGrid(
-                                        modeManager: modeManager,
-                                        onEditConfig: { config in
-                                            openPanel(mode: .edit(config))
-                                        }
-                                    )
-
-                                    if !recommendedBlueprints.isEmpty {
-                                        quickWorkflowSection
-                                    }
-                                }
-                                .padding(.horizontal, 24)
-                                .padding(.vertical, 20)
-
-                                Spacer()
-                                    .frame(height: 40)
-                            }
-                        }
-                    }
+                if let creatingMode {
+                    ModePipelineEditorView(
+                        mode: creatingMode,
+                        modeManager: modeManager,
+                        onCreated: { created in
+                            self.creatingMode = nil
+                            selectedModeId = created.id
+                        },
+                        onCancelCreation: {
+                            self.creatingMode = nil
+                        },
+                        onDuplicate: duplicateMode,
+                        onDelete: deleteMode
+                    )
+                    .environmentObject(modeWarmupStore)
+                    .id(creatingSessionID)
+                } else if let selectedConfig {
+                    ModePipelineEditorView(
+                        mode: .edit(selectedConfig),
+                        modeManager: modeManager,
+                        onCreated: { _ in },
+                        onCancelCreation: {},
+                        onDuplicate: duplicateMode,
+                        onDelete: deleteMode
+                    )
+                    .environmentObject(modeWarmupStore)
+                    .id(selectedConfig.id)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sidePanel(
-            isPresented: .init(
-                get: { isPanelOpen },
-                set: { if !$0 { closePanel() } }
-            ),
-            width: 440,
-            dismissOnExitCommand: false
+            isPresented: $isReorderPanelPresented,
+            width: 380,
+            dismissOnExitCommand: true
         ) {
-            switch activePanel {
-            case .configuration(let mode)?:
-                ModeConfigEditorView(mode: mode, modeManager: modeManager, onDismiss: closePanel)
-                    .environmentObject(modeWarmupStore)
-                    .id(panelID)
-            case .settings?:
-                ModeSettingsPanelView(modeManager: modeManager, onDismiss: closePanel)
-            case nil:
-                EmptyView()
+            ModeSettingsPanelView(modeManager: modeManager) {
+                isReorderPanelPresented = false
             }
         }
         .onAppear {
@@ -229,136 +161,386 @@ struct ModeView: View {
                 enhancementService: enhancementService,
                 transcriptionModelManager: transcriptionModelManager
             )
+            syncSelectionOnAppear()
+        }
+        .onChange(of: mainWindowNavigation.focusedModeId) { _, targetId in
+            guard let targetId else { return }
+            creatingMode = nil
+            selectedModeId = targetId
+            mainWindowNavigation.focusedModeId = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { _ in
+            shortcutRefreshToken += 1
         }
     }
 
-    private var shortcutWorkflowBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "command")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(AppTheme.Accent.primary)
+    // MARK: - Top Header
 
-            Text("不同模式可绑定独立快捷键直接录音；按住录音键说话时，加按模式字母可中途切换后处理，加按指令切分键（默认 ⌥I）可将后文作为对前文的 AI 指令。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+    private var workspaceHeader: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("工作台")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.primary)
 
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(AppTheme.Surface.control.opacity(0.65))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(AppTheme.Border.control.opacity(0.45), lineWidth: 0.75)
-        )
-    }
-
-    private var quickWorkflowSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("快速添加后处理模式")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-
-                Spacer()
-
-                Text("创建后可在卡片右侧直接绑定专属快捷键")
+                Text("选中模式即可按「触发方式 → 语音识别 → 后处理与输出」直观配置，修改实时生效")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
-            LazyVGrid(
-                columns: Array(
-                    repeating: GridItem(.flexible(), spacing: 10),
-                    count: min(recommendedBlueprints.count, 3)
-                ),
-                spacing: 10
-            ) {
-                ForEach(recommendedBlueprints) { blueprint in
-                    QuickModeBlueprintCard(blueprint: blueprint) {
-                        openPanel(mode: .addFromBlueprint(blueprint))
+            Spacer(minLength: 10)
+
+            Button {
+                mainWindowNavigation.navigate(to: .shortcuts)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "command")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(AppTheme.Accent.primary)
+                    Text("主录音 \(primaryShortcutLabel) · 指令切分 \(splitShortcutLabel)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule().fill(AppTheme.Surface.control.opacity(0.75))
+                )
+                .overlay(
+                    Capsule().strokeBorder(AppTheme.Border.control.opacity(0.45), lineWidth: 0.75)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("前往「快捷键」总控页调整主快捷键、模式键位与指令切分键")
+            .id(shortcutRefreshToken)
+
+            addModeMenu
+
+            Button {
+                isReorderPanelPresented = true
+            } label: {
+                Label("排序", systemImage: "arrow.up.arrow.down")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .help("调整模式匹配优先级顺序")
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+    }
+
+    private var addModeMenu: some View {
+        Menu {
+            Button {
+                startCreating(.add)
+            } label: {
+                Label("新建空白模式", systemImage: "plus")
+            }
+
+            Divider()
+
+            ForEach(QuickModeBlueprint.allCases) { blueprint in
+                Button {
+                    startCreating(.addFromBlueprint(blueprint))
+                } label: {
+                    Label(blueprint.menuTitle, systemImage: blueprint.workflow.iconName)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11.5, weight: .bold))
+                Text("新建模式")
+                    .font(.system(size: 12.5, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppTheme.Accent.primary)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("新建空白模式或从常用模板快速创建")
+    }
+
+    // MARK: - Mode Selector Rail
+
+    private var modeSelectorRail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(modeManager.configurations) { config in
+                        let isSelected = creatingMode == nil && selectedConfig?.id == config.id
+                        let isEffective = modeManager.currentEffectiveConfiguration?.id == config.id
+                        let shortcutText = ShortcutStore.shortcut(for: .mode(config.id))?.displayString
+
+                        ModeRailCard(
+                            config: config,
+                            badgeLabel: config.postProcessingBadgeLabel(prompts: enhancementService.allPrompts),
+                            shortcutText: shortcutText,
+                            isSelected: isSelected,
+                            isEffective: isEffective
+                        ) {
+                            creatingMode = nil
+                            selectedModeId = config.id
+                        }
+                        .contextMenu {
+                            if config.isEnabled {
+                                Button("设为当前激活") {
+                                    modeManager.setActiveConfiguration(config)
+                                }
+                            }
+                            if !config.isDefault && config.outputMode != .respond && config.outputMode != .voiceCommand {
+                                Button("设为默认模式") {
+                                    modeManager.setAsDefault(configId: config.id)
+                                }
+                            }
+                            Button("复制模式") {
+                                duplicateMode(config.id)
+                            }
+                            if !config.isDefault {
+                                Divider()
+                                Button(config.isEnabled ? "停用模式" : "启用模式") {
+                                    if config.isEnabled {
+                                        modeManager.disableConfiguration(with: config.id)
+                                    } else {
+                                        modeManager.enableConfiguration(with: config.id)
+                                    }
+                                }
+                                Button("删除模式", role: .destructive) {
+                                    _ = deleteMode(config.id)
+                                }
+                            }
+                        }
                     }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 2)
+            }
+            .id(shortcutRefreshToken)
+
+            if !recommendedBlueprints.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Text("快速新增：")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.tertiary)
+
+                        ForEach(recommendedBlueprints) { blueprint in
+                            Button {
+                                startCreating(.addFromBlueprint(blueprint))
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: blueprint.workflow.iconName)
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(blueprint.workflow.tintColor)
+                                    Text(blueprint.cardTitle)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule().fill(AppTheme.Surface.control.opacity(0.7))
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(AppTheme.Border.control.opacity(0.45), lineWidth: 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 20)
                 }
             }
         }
+        .padding(.bottom, 10)
     }
 
-    private func openPanel(mode: ConfigurationMode) {
-        panelID = UUID()
-        activePanel = .configuration(mode)
+    // MARK: - Empty State
+
+    private var emptyWorkspaceView: some View {
+        VStack(spacing: 18) {
+            Spacer()
+
+            Image(systemName: "sparkles.square.fill.on.square")
+                .font(.system(size: 46, weight: .regular))
+                .foregroundStyle(.secondary.opacity(0.65))
+
+            VStack(spacing: 6) {
+                Text("创建你的第一个语音工作流模式")
+                    .font(.system(size: 19, weight: .semibold))
+                Text("按「触发方式 → 语音识别 → 后处理与输出」自由组合听写、润色、翻译、问答、快捷指令与脚本。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
+            HStack(spacing: 10) {
+                ForEach(QuickModeBlueprint.featuredCards) { blueprint in
+                    Button {
+                        startCreating(.addFromBlueprint(blueprint))
+                    } label: {
+                        Label(blueprint.cardTitle, systemImage: blueprint.workflow.iconName)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            Spacer()
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func closePanel() {
-        activePanel = nil
+    // MARK: - Helpers
+
+    private func syncSelectionOnAppear() {
+        if let focused = mainWindowNavigation.focusedModeId,
+            modeManager.configurations.contains(where: { $0.id == focused })
+        {
+            selectedModeId = focused
+            mainWindowNavigation.focusedModeId = nil
+            return
+        }
+
+        if selectedModeId == nil || !modeManager.configurations.contains(where: { $0.id == selectedModeId }) {
+            selectedModeId = modeManager.currentEffectiveConfiguration?.id ?? modeManager.configurations.first?.id
+        }
     }
 
-    private func openSettingsPanel() {
-        activePanel = .settings
+    private func startCreating(_ mode: ConfigurationMode) {
+        creatingSessionID = UUID()
+        creatingMode = mode
+    }
+
+    private func duplicateMode(_ id: UUID) {
+        if let copy = modeManager.duplicateConfiguration(with: id) {
+            creatingMode = nil
+            selectedModeId = copy.id
+        }
+    }
+
+    private func deleteMode(_ id: UUID) -> ModeRemovalResult {
+        let result = modeManager.removeConfiguration(with: id)
+        if case .removed = result {
+            if selectedModeId == id {
+                selectedModeId = modeManager.currentEffectiveConfiguration?.id ?? modeManager.configurations.first?.id
+            }
+        }
+        return result
     }
 }
 
-private struct QuickModeBlueprintCard: View {
-    let blueprint: QuickModeBlueprint
+private struct ModeRailCard: View {
+    let config: ModeConfig
+    let badgeLabel: String
+    let shortcutText: String?
+    let isSelected: Bool
+    let isEffective: Bool
     let action: () -> Void
 
     @State private var isHovering = false
 
+    private var workflowTint: Color {
+        config.workflowKind == .dictation ? AppTheme.Accent.primary : config.workflowKind.tintColor
+    }
+
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: blueprint.workflow.iconName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(blueprint.workflow.tintColor)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(blueprint.workflow.tintColor.opacity(0.14))
-                        )
+            HStack(spacing: 9) {
+                ModeIconView(icon: config.icon, size: config.icon.kind == .emoji ? 16 : 13.5)
+                    .frame(width: 28, height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isSelected ? workflowTint.opacity(0.16) : AppTheme.Surface.subtle)
+                    )
 
-                    Text(blueprint.cardTitle)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(config.name)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
 
-                    Spacer(minLength: 4)
+                        if config.isDefault {
+                            Text("默认")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(AppTheme.Surface.subtle))
+                        } else if !config.isEnabled {
+                            Text("已停用")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.tertiary)
+                        }
 
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isHovering ? blueprint.workflow.tintColor : .secondary)
+                        if isEffective {
+                            Circle()
+                                .fill(AppTheme.Status.positive)
+                                .frame(width: 6, height: 6)
+                                .help("当前生效模式")
+                        }
+                    }
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(workflowTint)
+                            .frame(width: 5.5, height: 5.5)
+
+                        Text(badgeLabel)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
 
-                Text(blueprint.cardSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.leading)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let shortcutText, !shortcutText.isEmpty {
+                    Text(shortcutText)
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(isSelected ? workflowTint : .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(isSelected ? workflowTint.opacity(0.14) : AppTheme.Surface.subtle)
+                        )
+                }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(minWidth: 168, maxWidth: 260, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isHovering ? AppTheme.Surface.controlActive : AppMaterialCardBackground.fill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(
-                        isHovering ? blueprint.workflow.tintColor.opacity(0.45) : AppTheme.Border.card,
-                        lineWidth: 1
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? workflowTint.opacity(0.10)
+                            : (isHovering ? AppTheme.Surface.controlActive : AppMaterialCardBackground.fill)
                     )
             )
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? workflowTint.opacity(0.60) : AppTheme.Border.card,
+                        lineWidth: isSelected ? 1.4 : 0.9
+                    )
+            )
+            .opacity(config.isEnabled ? 1 : 0.62)
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.12)) {
-                isHovering = hovering
-            }
+            isHovering = hovering
         }
     }
 }

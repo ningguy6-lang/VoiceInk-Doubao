@@ -9,6 +9,10 @@ enum ModeSetupNavigator {
     static func openModelsSettings() {
         MainWindowNavigator.open(destination: .models)
     }
+
+    static func openShortcutsSettings() {
+        MainWindowNavigator.open(destination: .shortcuts)
+    }
 }
 
 enum AudioSetupNavigator {

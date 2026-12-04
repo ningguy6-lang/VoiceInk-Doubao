@@ -16,11 +16,17 @@ struct ModePopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Select Mode")
-                .font(.headline)
-                .foregroundColor(AppTheme.Text.primary)
-                .padding(.horizontal)
-                .padding(.top, 8)
+            HStack {
+                Text("切换工作流模式")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(AppTheme.Text.primary)
+                Spacer()
+                Text("\(modeManager.enabledConfigurations.count) 个可用")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
 
             Divider()
                 .background(AppTheme.Border.subtle)
@@ -33,11 +39,10 @@ struct ModePopover: View {
                             Image(systemName: "sparkles")
                                 .foregroundColor(AppTheme.Text.secondary)
                                 .font(.system(size: 16))
-                            Text("No Modes Available")
+                            Text("暂无可用模式")
                                 .foregroundColor(AppTheme.Text.primary)
                                 .font(.system(size: 13))
                                 .lineLimit(1)
-                                .truncationMode(.tail)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
@@ -45,6 +50,7 @@ struct ModePopover: View {
                         ForEach(enabledConfigs) { config in
                             ModeRow(
                                 config: config,
+                                shortcutText: ShortcutStore.shortcut(for: .mode(config.id))?.displayString,
                                 isSelected: effectiveSelectedModeId == config.id,
                                 action: {
                                     if let onSelect {
@@ -57,12 +63,12 @@ struct ModePopover: View {
                         }
                     }
                 }
-                .padding(.horizontal)
+                .padding(.horizontal, 8)
             }
         }
-        .frame(width: 180)
-        .frame(maxHeight: 340)
-        .padding(.vertical, 8)
+        .frame(width: 248)
+        .frame(maxHeight: 360)
+        .padding(.vertical, 6)
         .background(AppTheme.Surface.window)
         .popoverAppAppearance()
     }
@@ -70,38 +76,60 @@ struct ModePopover: View {
 
 struct ModeRow: View {
     let config: ModeConfig
+    var shortcutText: String? = nil
     let isSelected: Bool
     let action: () -> Void
+
+    private var tint: Color {
+        config.workflowKind == .dictation ? .secondary : config.workflowKind.tintColor
+    }
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
+                Circle()
+                    .fill(tint)
+                    .frame(width: 6, height: 6)
+
                 ModeIconView(
                     icon: config.icon,
                     size: config.icon.kind == .emoji ? 14 : 12,
                     color: AppTheme.Text.primary
                 )
-                    .frame(width: 16)
+                .frame(width: 16)
 
                 Text(config.name)
                     .foregroundColor(AppTheme.Text.primary)
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
                     .lineLimit(1)
 
+                Spacer(minLength: 6)
+
+                if let shortcutText, !shortcutText.isEmpty {
+                    Text(shortcutText)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(AppTheme.Surface.subtle)
+                        )
+                }
+
                 if isSelected {
-                    Spacer()
                     Image(systemName: "checkmark")
                         .foregroundColor(AppTheme.Status.positive)
-                        .font(.system(size: 10))
+                        .font(.system(size: 10, weight: .bold))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(isSelected ? AppTheme.Selection.fill : Color.clear)
-        .cornerRadius(4)
+        .cornerRadius(6)
     }
 }

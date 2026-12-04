@@ -16,12 +16,22 @@ struct AudioTranscribeView: View {
     }
 
     var body: some View {
-        Group {
-            if transcriptionManager.queue.isEmpty {
-                emptyStateView
-            } else {
-                queueFormView
+        VStack(spacing: 0) {
+            AppScreenHeader(
+                title: "音频转写",
+                infoMessage: "拖入或选择本地音频/视频文件，自动使用当前生效模式进行离线转写与后处理。"
+            ) {
+                EmptyView()
             }
+
+            Group {
+                if transcriptionManager.queue.isEmpty {
+                    emptyStateView
+                } else {
+                    queueFormView
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDrop(of: [.fileURL, .data, .audio, .movie], isTargeted: $isDropTargeted) { providers in
@@ -70,13 +80,13 @@ struct AudioTranscribeView: View {
                         .font(.system(size: 32))
                         .foregroundColor(isDropTargeted ? AppTheme.Accent.primary : .gray)
 
-                    Text("Drop audio or video files here")
+                    Text("将音频或视频文件拖放到此处")
                         .font(.headline)
 
-                    Text("or")
+                    Text("或")
                         .foregroundColor(.secondary)
 
-                    Button("Choose Files") {
+                    Button("选择本地文件…") {
                         selectFiles()
                     }
                     .buttonStyle(.bordered)
