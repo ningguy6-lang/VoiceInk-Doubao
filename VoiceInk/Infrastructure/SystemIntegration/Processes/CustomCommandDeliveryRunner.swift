@@ -24,6 +24,7 @@ struct CustomCommandDeliveryResult {
 
 enum CustomCommandDeliveryError: Error, LocalizedError {
     case commandNotConfigured
+    case appleShortcutNotAvailable
     case scriptFileNotFound(String)
     case scriptFileIsDirectory(String)
     case scriptFileNotExecutable(String)
@@ -35,7 +36,9 @@ enum CustomCommandDeliveryError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .commandNotConfigured:
-            return "尚未配置脚本内容或脚本文件。"
+            return "尚未选择快捷指令，也未配置脚本文件或脚本代码。"
+        case .appleShortcutNotAvailable:
+            return "未找到系统快捷指令命令行工具（/usr/bin/shortcuts），无法运行快捷指令。"
         case .scriptFileNotFound(let path):
             return "找不到脚本文件：\(path)"
         case .scriptFileIsDirectory(let path):
@@ -43,17 +46,17 @@ enum CustomCommandDeliveryError: Error, LocalizedError {
         case .scriptFileNotExecutable(let path):
             return "无法识别该文件的运行方式，请为其添加可执行权限（chmod +x）或使用常见脚本扩展名：\(URL(fileURLWithPath: path).lastPathComponent)"
         case .noTextToDeliver:
-            return "没有可交给脚本处理的识别文本。"
+            return "没有可交给脚本或快捷指令处理的识别文本。"
         case .launchFailed(let message):
-            return "脚本启动失败：\(message)"
+            return "启动失败：\(message)"
         case .timeout(let seconds):
-            return "脚本执行超时（超过 \(Int(seconds)) 秒）。"
+            return "执行超时（超过 \(Int(seconds)) 秒）。"
         case .nonZeroExit(let status, let stderr):
             let details = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             if details.isEmpty {
-                return "脚本执行失败（退出码 \(status)）。"
+                return "执行失败（退出码 \(status)）。"
             }
-            return "脚本执行失败（退出码 \(status)）：\(String(details.prefix(300)))"
+            return "执行失败（退出码 \(status)）：\(String(details.prefix(300)))"
         }
     }
 }
@@ -65,6 +68,7 @@ struct CustomCommandExecutionPlan: Equatable {
     let additionalEnvironment: [String: String]
     let interpreterLabel: String
     let previewCommand: String
+    var passesStandardInput: Bool = true
 }
 
 enum CustomCommandScriptFileResolver {
@@ -256,6 +260,12 @@ enum CustomCommandDeliveryRunner {
         context: CustomCommandDeliveryContext
     ) async throws -> CustomCommandDeliveryResult {
         switch customCommand.sourceKind {
+        case .appleShortcut:
+            return try await runAppleShortcut(
+                customCommand: customCommand,
+                timeout: timeout,
+                context: context
+            )
         case .scriptFile:
             guard let path = customCommand.trimmedScriptFilePath else {
                 throw CustomCommandDeliveryError.commandNotConfigured
@@ -268,6 +278,71 @@ enum CustomCommandDeliveryRunner {
         case .inlineScript:
             return try await run(command: customCommand.command, timeout: timeout, context: context)
         }
+    }
+
+    private static func runAppleShortcut(
+        customCommand: ModeCustomCommand,
+        timeout: TimeInterval,
+        context: CustomCommandDeliveryContext
+    ) async throws -> CustomCommandDeliveryResult {
+        guard let shortcutName = customCommand.trimmedAppleShortcutName else {
+            throw CustomCommandDeliveryError.commandNotConfigured
+        }
+        guard AppleShortcutsService.isAvailable else {
+            throw CustomCommandDeliveryError.appleShortcutNotAvailable
+        }
+
+        let fm = FileManager.default
+        let token = UUID().uuidString
+        let inputURL = fm.temporaryDirectory.appendingPathComponent("voiceink-shortcut-in-\(token).txt")
+        do {
+            try context.transcript.write(to: inputURL, atomically: true, encoding: .utf8)
+        } catch {
+            throw CustomCommandDeliveryError.launchFailed("无法创建快捷指令输入文件：\(error.localizedDescription)")
+        }
+        defer { try? fm.removeItem(at: inputURL) }
+
+        let shouldCaptureOutput = customCommand.appleShortcutOutputHandling != .ignore
+        let outputURL: URL? =
+            shouldCaptureOutput
+            ? fm.temporaryDirectory.appendingPathComponent("voiceink-shortcut-out-\(token).txt")
+            : nil
+        defer {
+            if let outputURL {
+                try? fm.removeItem(at: outputURL)
+            }
+        }
+
+        let arguments = AppleShortcutsService.buildRunArguments(
+            shortcutName: shortcutName,
+            inputFilePath: inputURL.path,
+            outputFilePath: outputURL?.path
+        )
+        let plan = CustomCommandExecutionPlan(
+            executableURL: URL(fileURLWithPath: AppleShortcutsService.shortcutsBinaryPath),
+            arguments: arguments,
+            workingDirectoryURL: nil,
+            additionalEnvironment: [:],
+            interpreterLabel: "shortcuts",
+            previewCommand: ([AppleShortcutsService.shortcutsBinaryPath] + arguments).joined(separator: " "),
+            passesStandardInput: false
+        )
+
+        let result = try await run(plan: plan, timeout: timeout, context: context)
+
+        if let outputURL,
+            fm.fileExists(atPath: outputURL.path),
+            let outputData = try? Data(contentsOf: outputURL),
+            let outputText = String(data: outputData, encoding: .utf8)
+        {
+            return CustomCommandDeliveryResult(
+                status: result.status,
+                stdout: outputText,
+                stderr: result.stderr
+            )
+        }
+
+        return result
     }
 
     static func run(
@@ -328,10 +403,10 @@ enum CustomCommandDeliveryRunner {
             additionalEnvironment: env
         )
 
-        let inputPipe = Pipe()
+        let inputPipe: Pipe? = plan.passesStandardInput ? Pipe() : nil
         let outputPipe = Pipe()
         let errorPipe = Pipe()
-        process.standardInput = inputPipe
+        process.standardInput = inputPipe ?? FileHandle.nullDevice
         process.standardOutput = outputPipe
         process.standardError = errorPipe
 
@@ -346,19 +421,21 @@ enum CustomCommandDeliveryRunner {
         do {
             try process.run()
         } catch {
-            try? inputPipe.fileHandleForWriting.close()
+            try? inputPipe?.fileHandleForWriting.close()
             outputCollectors.forEach { $0.stop() }
             continuation.resume(throwing: CustomCommandDeliveryError.launchFailed(error.localizedDescription))
             return
         }
 
         let timeoutDeadline = DispatchTime.now() + timeout
-        startWritingStandardInput(context.standardInput, to: inputPipe.fileHandleForWriting, group: inputWriteGroup)
+        if let inputPipe {
+            startWritingStandardInput(context.standardInput, to: inputPipe.fileHandleForWriting, group: inputWriteGroup)
+        }
 
         let waitResult = semaphore.wait(timeout: timeoutDeadline)
         if waitResult == .timedOut {
             terminate(process, semaphore: semaphore)
-            try? inputPipe.fileHandleForWriting.close()
+            try? inputPipe?.fileHandleForWriting.close()
             _ = waitForCollectors(outputCollectors, timeout: 1)
             outputCollectors.forEach { $0.stop() }
             _ = waitForGroup(inputWriteGroup, timeout: 1)

@@ -31,6 +31,7 @@ enum ModeOutputMode: String, Codable, CaseIterable {
 }
 
 enum CustomCommandSourceKind: String, Codable, CaseIterable, Identifiable {
+    case appleShortcut
     case scriptFile
     case inlineScript
 
@@ -38,8 +39,25 @@ enum CustomCommandSourceKind: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .appleShortcut: return "快捷指令"
         case .scriptFile: return "脚本文件"
         case .inlineScript: return "内联代码"
+        }
+    }
+}
+
+enum AppleShortcutOutputHandling: String, Codable, CaseIterable, Identifiable {
+    case ignore
+    case pasteOutput
+    case copyOutput
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ignore: return "仅运行（不粘贴返回结果）"
+        case .pasteOutput: return "将返回文本粘贴到光标"
+        case .copyOutput: return "将返回文本复制到剪贴板"
         }
     }
 }
@@ -49,24 +67,32 @@ struct ModeCustomCommand: Codable, Equatable {
     var command: String
     var scriptFilePath: String?
     var scriptArguments: String?
+    var appleShortcutName: String?
+    var appleShortcutOutputHandling: AppleShortcutOutputHandling
 
     enum CodingKeys: String, CodingKey {
         case sourceKind
         case command
         case scriptFilePath
         case scriptArguments
+        case appleShortcutName
+        case appleShortcutOutputHandling
     }
 
     init(
         sourceKind: CustomCommandSourceKind = .inlineScript,
         command: String = "",
         scriptFilePath: String? = nil,
-        scriptArguments: String? = nil
+        scriptArguments: String? = nil,
+        appleShortcutName: String? = nil,
+        appleShortcutOutputHandling: AppleShortcutOutputHandling = .ignore
     ) {
         self.sourceKind = sourceKind
         self.command = command
         self.scriptFilePath = scriptFilePath
         self.scriptArguments = scriptArguments
+        self.appleShortcutName = appleShortcutName
+        self.appleShortcutOutputHandling = appleShortcutOutputHandling
     }
 
     init(from decoder: Decoder) throws {
@@ -74,8 +100,14 @@ struct ModeCustomCommand: Codable, Equatable {
         let decodedPath = try container.decodeIfPresent(String.self, forKey: .scriptFilePath)
         let decodedCommand = try container.decodeIfPresent(String.self, forKey: .command) ?? ""
         let decodedArgs = try container.decodeIfPresent(String.self, forKey: .scriptArguments)
+        let decodedShortcutName = try container.decodeIfPresent(String.self, forKey: .appleShortcutName)
+        let decodedOutputHandling =
+            try container.decodeIfPresent(AppleShortcutOutputHandling.self, forKey: .appleShortcutOutputHandling)
+            ?? .ignore
         if let kind = try container.decodeIfPresent(CustomCommandSourceKind.self, forKey: .sourceKind) {
             sourceKind = kind
+        } else if let name = decodedShortcutName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            sourceKind = .appleShortcut
         } else if let path = decodedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
             sourceKind = .scriptFile
         } else {
@@ -84,6 +116,8 @@ struct ModeCustomCommand: Codable, Equatable {
         command = decodedCommand
         scriptFilePath = decodedPath
         scriptArguments = decodedArgs
+        appleShortcutName = decodedShortcutName
+        appleShortcutOutputHandling = decodedOutputHandling
     }
 
     func encode(to encoder: Encoder) throws {
@@ -92,6 +126,10 @@ struct ModeCustomCommand: Codable, Equatable {
         try container.encode(command, forKey: .command)
         try container.encodeIfPresent(scriptFilePath, forKey: .scriptFilePath)
         try container.encodeIfPresent(scriptArguments, forKey: .scriptArguments)
+        try container.encodeIfPresent(appleShortcutName, forKey: .appleShortcutName)
+        if sourceKind == .appleShortcut || appleShortcutOutputHandling != .ignore {
+            try container.encode(appleShortcutOutputHandling, forKey: .appleShortcutOutputHandling)
+        }
     }
 
     var trimmedCommand: String? {
@@ -109,8 +147,15 @@ struct ModeCustomCommand: Codable, Equatable {
         return trimmed?.isEmpty == false ? trimmed : nil
     }
 
+    var trimmedAppleShortcutName: String? {
+        let trimmed = appleShortcutName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed?.isEmpty == false ? trimmed : nil
+    }
+
     var isConfigured: Bool {
         switch sourceKind {
+        case .appleShortcut:
+            return trimmedAppleShortcutName != nil
         case .scriptFile:
             return trimmedScriptFilePath != nil
         case .inlineScript:

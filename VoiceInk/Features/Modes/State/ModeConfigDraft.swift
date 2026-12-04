@@ -27,6 +27,8 @@ struct ModeConfigDraft {
     var customCommand: String
     var customScriptFilePath: String
     var customScriptArguments: String
+    var appleShortcutName: String
+    var appleShortcutOutputHandling: AppleShortcutOutputHandling
     var isDefault: Bool
     var isTranscriptionFormattingExpanded: Bool
 
@@ -79,10 +81,12 @@ struct ModeConfigDraft {
             targetTranslationLanguage = nil
             outputMode = .paste
             autoSendKey = .none
-            customCommandSourceKind = .scriptFile
+            customCommandSourceKind = .appleShortcut
             customCommand = ""
             customScriptFilePath = ""
             customScriptArguments = ""
+            appleShortcutName = ""
+            appleShortcutOutputHandling = .ignore
             isDefault = false
             isTranscriptionFormattingExpanded = false
             sourceConfig = nil
@@ -116,6 +120,8 @@ struct ModeConfigDraft {
             customCommand = blueprint.defaultCustomCommand
             customScriptFilePath = ""
             customScriptArguments = ""
+            appleShortcutName = ""
+            appleShortcutOutputHandling = .ignore
             isDefault = false
             isTranscriptionFormattingExpanded = false
             sourceConfig = nil
@@ -144,10 +150,12 @@ struct ModeConfigDraft {
             targetTranslationLanguage = latestConfig.targetTranslationLanguage
             outputMode = latestConfig.outputMode
             autoSendKey = latestConfig.autoSendKey
-            customCommandSourceKind = latestConfig.customCommand?.sourceKind ?? .scriptFile
+            customCommandSourceKind = latestConfig.customCommand?.sourceKind ?? .appleShortcut
             customCommand = latestConfig.customCommand?.command ?? ""
             customScriptFilePath = latestConfig.customCommand?.scriptFilePath ?? ""
             customScriptArguments = latestConfig.customCommand?.scriptArguments ?? ""
+            appleShortcutName = latestConfig.customCommand?.appleShortcutName ?? ""
+            appleShortcutOutputHandling = latestConfig.customCommand?.appleShortcutOutputHandling ?? .ignore
             isDefault = latestConfig.isDefault
             isTranscriptionFormattingExpanded = false
             sourceConfig = latestConfig
@@ -320,11 +328,14 @@ struct ModeConfigDraft {
     private func makeCustomCommand() -> ModeCustomCommand? {
         let trimmedPath = customScriptFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedArgs = customScriptArguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedShortcut = appleShortcutName.trimmingCharacters(in: .whitespacesAndNewlines)
         let command = ModeCustomCommand(
             sourceKind: customCommandSourceKind,
             command: customCommand,
             scriptFilePath: trimmedPath.isEmpty ? nil : trimmedPath,
-            scriptArguments: trimmedArgs.isEmpty ? nil : trimmedArgs
+            scriptArguments: trimmedArgs.isEmpty ? nil : trimmedArgs,
+            appleShortcutName: trimmedShortcut.isEmpty ? nil : trimmedShortcut,
+            appleShortcutOutputHandling: appleShortcutOutputHandling
         )
         return command.isConfigured ? command : nil
     }

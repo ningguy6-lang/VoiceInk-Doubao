@@ -152,10 +152,12 @@ final class TranscriptionDelivery {
         let startTime = Date()
         logger.notice("Custom command started source=\(customCommand.sourceKind.rawValue, privacy: .public)")
 
+        let timeout: TimeInterval = customCommand.sourceKind == .appleShortcut ? 30 : 15
+
         do {
             let result = try await CustomCommandDeliveryRunner.run(
                 customCommand: customCommand,
-                timeout: 15,
+                timeout: timeout,
                 context: CustomCommandDeliveryContext(transcript: commandText)
             )
 
@@ -178,13 +180,76 @@ final class TranscriptionDelivery {
                 )
             }
 
-            if finishAndSendKey.isEnabled {
+            if customCommand.sourceKind == .appleShortcut {
+                await handleAppleShortcutResult(
+                    result,
+                    outputHandling: customCommand.appleShortcutOutputHandling,
+                    finishAndSendKey: finishAndSendKey
+                )
+            } else if finishAndSendKey.isEnabled {
                 // Let the target app finish pasting before sending.
                 try await Task.sleep(nanoseconds: 150_000_000)
                 CursorPaster.performSendKey(finishAndSendKey)
             }
         } catch {
             notifyCustomCommandFailure(error, duration: Date().timeIntervalSince(startTime))
+        }
+    }
+
+    private func handleAppleShortcutResult(
+        _ result: CustomCommandDeliveryResult,
+        outputHandling: AppleShortcutOutputHandling,
+        finishAndSendKey: FinishAndSendKey
+    ) async {
+        let outputText = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch outputHandling {
+        case .ignore:
+            if finishAndSendKey.isEnabled {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                CursorPaster.performSendKey(finishAndSendKey)
+            }
+
+        case .pasteOutput:
+            guard !outputText.isEmpty else {
+                NotificationManager.shared.showNotification(
+                    title: "快捷指令已执行，但未返回可粘贴的文本。",
+                    type: .info,
+                    duration: 2.5
+                )
+                return
+            }
+
+            let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
+            let pastedText = outputText + (appendSpace ? " " : "")
+            let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: finishAndSendKey)
+            let pasteOutcome = await pasteTask.value
+
+            if finishAndSendKey.isEnabled && pasteOutcome.result.didPostPasteCommand {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                if let generation = pasteOutcome.autoLearnGeneration {
+                    await AutoLearnService.shared.cancelForAutoSend(generation: generation)
+                }
+                CursorPaster.performSendKey(finishAndSendKey)
+            }
+
+        case .copyOutput:
+            guard !outputText.isEmpty else {
+                NotificationManager.shared.showNotification(
+                    title: "快捷指令已执行，但未返回可复制的文本。",
+                    type: .info,
+                    duration: 2.5
+                )
+                return
+            }
+
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(outputText, forType: .string)
+            NotificationManager.shared.showNotification(
+                title: "快捷指令返回结果已复制到剪贴板",
+                type: .success,
+                duration: 2.5
+            )
         }
     }
 

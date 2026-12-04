@@ -91,7 +91,7 @@ enum ModeWorkflowKind: String, CaseIterable, Identifiable {
         case .aiTranslate: return "AI 翻译"
         case .aiRespond: return "AI 问答"
         case .voiceCommand: return "语音指令"
-        case .customScript: return "运行脚本"
+        case .customScript: return "脚本 / 快捷指令"
         }
     }
 
@@ -102,7 +102,7 @@ enum ModeWorkflowKind: String, CaseIterable, Identifiable {
         case .aiTranslate: return "转为指定语言后粘贴"
         case .aiRespond: return "悬浮窗回答并支持追问"
         case .voiceCommand: return "生成命令，确认后执行"
-        case .customScript: return "执行脚本文件或命令"
+        case .customScript: return "调用快捷指令或本地脚本"
         }
     }
 
@@ -186,6 +186,7 @@ enum AIRewritePreset: String, CaseIterable, Identifiable {
 
 enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
     case translateToEnglish
+    case appleShortcut
     case voiceCommand
     case aiAssistant
     case aiPolish
@@ -196,6 +197,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
     var defaultName: String {
         switch self {
         case .translateToEnglish: return "AI 翻译（英文）"
+        case .appleShortcut: return "快捷指令"
         case .voiceCommand: return "语音指令"
         case .aiAssistant: return "AI 问答"
         case .aiPolish: return "AI 润色"
@@ -206,6 +208,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
     var menuTitle: String {
         switch self {
         case .translateToEnglish: return "AI 翻译（默认译为英文）"
+        case .appleShortcut: return "快捷指令（直接调用 macOS 快捷指令）"
         case .voiceCommand: return "语音指令（确认后执行 Shell / AppleScript）"
         case .aiAssistant: return "AI 问答（悬浮窗回答与追问）"
         case .aiPolish: return "AI 润色（整理语气 / 改写 / 邮件）"
@@ -216,6 +219,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
     var cardTitle: String {
         switch self {
         case .translateToEnglish: return "AI 翻译"
+        case .appleShortcut: return "快捷指令"
         case .voiceCommand: return "语音指令"
         case .aiAssistant: return "AI 问答"
         case .aiPolish: return "AI 润色"
@@ -226,6 +230,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
     var cardSubtitle: String {
         switch self {
         case .translateToEnglish: return "说中文直接输出英文，支持多国语言切换"
+        case .appleShortcut: return "直接选用本机写好的 Apple 快捷指令并传入识别文本"
         case .voiceCommand: return "口语生成 macOS 命令，带风险检查与确认弹窗"
         case .aiAssistant: return "语音提问并在浮窗中连续追问"
         case .aiPolish: return "自动去除口头禅、整理段落与语气"
@@ -236,6 +241,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
     var icon: ModeIcon {
         switch self {
         case .translateToEnglish: return .symbol("character.bubble.fill")
+        case .appleShortcut: return .symbol("square.stack.3d.up.fill")
         case .voiceCommand: return .symbol("terminal.fill")
         case .aiAssistant: return .symbol("bubble.left.and.bubble.right.fill")
         case .aiPolish: return .symbol("sparkles")
@@ -246,6 +252,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
     var workflow: ModeWorkflowKind {
         switch self {
         case .translateToEnglish: return .aiTranslate
+        case .appleShortcut: return .customScript
         case .voiceCommand: return .voiceCommand
         case .aiAssistant: return .aiRespond
         case .aiPolish: return .aiRewrite
@@ -266,7 +273,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
         case .voiceCommand: return PromptTemplates.voiceCommandPromptId
         case .aiAssistant: return PromptTemplates.assistantPromptId
         case .aiPolish: return PromptTemplates.defaultPromptId
-        case .customScript: return nil
+        case .appleShortcut, .customScript: return nil
         }
     }
 
@@ -275,7 +282,7 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
         case .translateToEnglish, .aiPolish: return .paste
         case .voiceCommand: return .voiceCommand
         case .aiAssistant: return .respond
-        case .customScript: return .customCommand
+        case .appleShortcut, .customScript: return .customCommand
         }
     }
 
@@ -285,6 +292,8 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
 
     var defaultCustomCommandSourceKind: CustomCommandSourceKind {
         switch self {
+        case .appleShortcut:
+            return .appleShortcut
         case .customScript:
             return .scriptFile
         default:
@@ -296,8 +305,19 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
         ""
     }
 
+    func matchesExisting(_ config: ModeConfig) -> Bool {
+        switch self {
+        case .appleShortcut:
+            return config.outputMode == .customCommand && config.customCommand?.sourceKind == .appleShortcut
+        case .customScript:
+            return config.outputMode == .customCommand && config.customCommand?.sourceKind != .appleShortcut
+        default:
+            return config.workflowKind == workflow
+        }
+    }
+
     static var featuredCards: [QuickModeBlueprint] {
-        [.aiPolish, .translateToEnglish, .customScript, .voiceCommand, .aiAssistant]
+        [.appleShortcut, .aiPolish, .translateToEnglish, .customScript, .voiceCommand, .aiAssistant]
     }
 }
 
@@ -316,6 +336,13 @@ extension ModeConfig {
         case .aiRespond:
             return "AI 问答"
         case .customScript:
+            if customCommand?.sourceKind == .appleShortcut {
+                let prefix = isAIEnhancementEnabled ? "AI + 快捷指令" : "快捷指令"
+                if let name = customCommand?.trimmedAppleShortcutName {
+                    return "\(prefix) · \(name)"
+                }
+                return prefix
+            }
             let prefix = isAIEnhancementEnabled ? "AI + 脚本" : "脚本"
             if customCommand?.sourceKind == .scriptFile,
                 let fileName = customCommand?.scriptFileName

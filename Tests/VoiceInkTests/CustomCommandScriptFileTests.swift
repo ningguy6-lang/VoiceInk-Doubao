@@ -95,4 +95,102 @@ struct CustomCommandScriptFileTests {
         #expect(result.stdout.contains("ARG2=my value"))
         #expect(result.stdout.contains("PATH=\(scriptURL.standardizedFileURL.path)"))
     }
+
+    @Test func appleShortcutCommandRoundTripsAndInfersLegacyDefaults() throws {
+        let original = ModeCustomCommand(
+            sourceKind: .appleShortcut,
+            appleShortcutName: "早间简报",
+            appleShortcutOutputHandling: .pasteOutput
+        )
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(ModeCustomCommand.self, from: data)
+        #expect(decoded == original)
+        #expect(decoded.isConfigured)
+        #expect(decoded.trimmedAppleShortcutName == "早间简报")
+
+        let blankShortcut = ModeCustomCommand(
+            sourceKind: .appleShortcut,
+            appleShortcutName: "   \n ",
+            appleShortcutOutputHandling: .copyOutput
+        )
+        #expect(!blankShortcut.isConfigured)
+
+        let minimalJSON = Data(#"{"appleShortcutName":"创建备忘录"}"#.utf8)
+        let inferred = try JSONDecoder().decode(ModeCustomCommand.self, from: minimalJSON)
+        #expect(inferred.sourceKind == .appleShortcut)
+        #expect(inferred.trimmedAppleShortcutName == "创建备忘录")
+        #expect(inferred.appleShortcutOutputHandling == .ignore)
+    }
+
+    @Test func appleShortcutsListParsingAndRunArguments() {
+        let rawList = "  早间简报 \n\n创建备忘录\r\n早间简报\n  My Shortcut 2  \n\n"
+        #expect(
+            AppleShortcutsService.parseShortcutListOutput(rawList) == [
+                "早间简报",
+                "创建备忘录",
+                "My Shortcut 2",
+            ]
+        )
+
+        let ignoreArgs = AppleShortcutsService.buildRunArguments(
+            shortcutName: "创建备忘录",
+            inputFilePath: "/tmp/in.txt",
+            outputFilePath: nil
+        )
+        #expect(ignoreArgs == ["run", "创建备忘录", "-i", "/tmp/in.txt"])
+
+        let captureArgs = AppleShortcutsService.buildRunArguments(
+            shortcutName: "翻译文本",
+            inputFilePath: "/tmp/in.txt",
+            outputFilePath: "/tmp/out.txt"
+        )
+        #expect(
+            captureArgs == [
+                "run", "翻译文本",
+                "-i", "/tmp/in.txt",
+                "-o", "/tmp/out.txt",
+                "--output-type", "public.utf8-plain-text",
+            ]
+        )
+    }
+
+    @Test func appleShortcutBlueprintMatchingAndBadgeLabel() {
+        let shortcutMode = ModeConfig(
+            name: "快捷指令模式",
+            isAIEnhancementEnabled: false,
+            outputMode: .customCommand,
+            customCommand: ModeCustomCommand(
+                sourceKind: .appleShortcut,
+                appleShortcutName: "创建备忘录",
+                appleShortcutOutputHandling: .ignore
+            )
+        )
+        let aiShortcutMode = ModeConfig(
+            name: "AI + 快捷指令",
+            isAIEnhancementEnabled: true,
+            outputMode: .customCommand,
+            customCommand: ModeCustomCommand(
+                sourceKind: .appleShortcut,
+                appleShortcutName: "早间简报",
+                appleShortcutOutputHandling: .pasteOutput
+            )
+        )
+        let scriptMode = ModeConfig(
+            name: "本地脚本",
+            isAIEnhancementEnabled: false,
+            outputMode: .customCommand,
+            customCommand: ModeCustomCommand(
+                sourceKind: .scriptFile,
+                scriptFilePath: "/tmp/run.sh"
+            )
+        )
+
+        #expect(QuickModeBlueprint.appleShortcut.matchesExisting(shortcutMode))
+        #expect(!QuickModeBlueprint.appleShortcut.matchesExisting(scriptMode))
+        #expect(QuickModeBlueprint.customScript.matchesExisting(scriptMode))
+        #expect(!QuickModeBlueprint.customScript.matchesExisting(shortcutMode))
+
+        #expect(shortcutMode.postProcessingBadgeLabel(prompts: []) == "快捷指令 · 创建备忘录")
+        #expect(aiShortcutMode.postProcessingBadgeLabel(prompts: []) == "AI + 快捷指令 · 早间简报")
+    }
 }

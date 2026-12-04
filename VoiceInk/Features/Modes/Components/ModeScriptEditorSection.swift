@@ -11,6 +11,8 @@ struct ModeScriptEditorSection: View {
     @Binding var inlineCommand: String
     @Binding var scriptFilePath: String
     @Binding var scriptArguments: String
+    @Binding var appleShortcutName: String
+    @Binding var appleShortcutOutputHandling: AppleShortcutOutputHandling
 
     @State private var isDropTargeted = false
     @State private var importWarning: String?
@@ -18,6 +20,10 @@ struct ModeScriptEditorSection: View {
     @State private var testInputText = "测试文本：你好 VoiceInk"
     @State private var isRunningTest = false
     @State private var testResult: ScriptTestRunResult?
+    @State private var availableShortcuts: [String] = []
+    @State private var isLoadingShortcuts = false
+    @State private var shortcutsLoadError: String?
+    @State private var hasLoadedShortcutsOnce = false
 
     private struct ScriptTestRunResult {
         let succeeded: Bool
@@ -30,7 +36,10 @@ struct ModeScriptEditorSection: View {
             sourceKind: sourceKind,
             command: inlineCommand,
             scriptFilePath: scriptFilePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : scriptFilePath,
-            scriptArguments: scriptArguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : scriptArguments
+            scriptArguments: scriptArguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : scriptArguments,
+            appleShortcutName: appleShortcutName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? nil : appleShortcutName,
+            appleShortcutOutputHandling: appleShortcutOutputHandling
         )
     }
 
@@ -47,7 +56,7 @@ struct ModeScriptEditorSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker("脚本来源", selection: $sourceKind) {
+            Picker("执行方式", selection: $sourceKind) {
                 ForEach(CustomCommandSourceKind.allCases) { kind in
                     Text(kind.title).tag(kind)
                 }
@@ -60,6 +69,8 @@ struct ModeScriptEditorSection: View {
             }
 
             switch sourceKind {
+            case .appleShortcut:
+                appleShortcutArea
             case .scriptFile:
                 scriptFileArea
             case .inlineScript:
@@ -79,13 +90,155 @@ struct ModeScriptEditorSection: View {
                 }
             }
 
-            Text("最终文本通过标准输入 stdin 与环境变量 $VOICEINK_TRANSCRIPT 传给脚本。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                sourceKind == .appleShortcut
+                    ? "最终文本会作为「快捷指令输入」传入；在系统「快捷指令」App 中可直接使用「快捷指令输入」变量接收。"
+                    : "最终文本通过标准输入 stdin 与环境变量 $VOICEINK_TRANSCRIPT 传给脚本。"
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
 
             testRunnerDisclosure
         }
+        .task(id: sourceKind == .appleShortcut) {
+            guard sourceKind == .appleShortcut, !hasLoadedShortcutsOnce else { return }
+            await reloadAvailableShortcuts()
+        }
+    }
+
+    // MARK: - Apple Shortcut Mode
+
+    private var appleShortcutArea: some View {
+        let trimmedName = appleShortcutName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasMissingSavedSelection =
+            !trimmedName.isEmpty && !availableShortcuts.isEmpty && !availableShortcuts.contains(trimmedName)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "square.2.layers.3d.top.filled")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: .systemIndigo))
+
+                Text("本机快捷指令")
+                    .font(.system(size: 12.5, weight: .semibold))
+
+                if !availableShortcuts.isEmpty {
+                    Text("\(availableShortcuts.count) 个")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(AppTheme.Surface.subtle))
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    Task { await reloadAvailableShortcuts() }
+                } label: {
+                    if isLoadingShortcuts {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isLoadingShortcuts)
+
+                Button {
+                    AppleShortcutsService.openInShortcutsApp(named: trimmedName.isEmpty ? nil : trimmedName)
+                } label: {
+                    Label(trimmedName.isEmpty ? "打开 App" : "查看指令", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if isLoadingShortcuts && availableShortcuts.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在读取本机「快捷指令」列表…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            } else if !availableShortcuts.isEmpty {
+                Picker("选择快捷指令", selection: $appleShortcutName) {
+                    Text("请选择要调用的快捷指令…").tag("")
+                    if hasMissingSavedSelection {
+                        Text("\(trimmedName)（当前列表未找到）").tag(appleShortcutName)
+                    }
+                    ForEach(availableShortcuts, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onChange(of: appleShortcutName) { _, _ in
+                    testResult = nil
+                }
+            } else if shortcutsLoadError == nil && hasLoadedShortcutsOnce {
+                Text("未检测到已创建的快捷指令，可在系统「快捷指令」App 中新建后点击刷新，或直接手动输入名称。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let shortcutsLoadError {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    Text(shortcutsLoadError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if availableShortcuts.isEmpty || hasMissingSavedSelection {
+                TextField("或手动输入快捷指令精确名称", text: $appleShortcutName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .onChange(of: appleShortcutName) { _, _ in
+                        testResult = nil
+                    }
+            }
+
+            Divider().opacity(0.5)
+
+            HStack(spacing: 8) {
+                Text("返回结果")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                Spacer(minLength: 8)
+
+                Picker("返回结果", selection: $appleShortcutOutputHandling) {
+                    ForEach(AppleShortcutOutputHandling.allCases) { handling in
+                        Text(handling.title).tag(handling)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(AppTheme.Surface.control)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(AppTheme.Border.control.opacity(0.55), lineWidth: 1)
+        )
     }
 
     // MARK: - Script File Mode
@@ -308,7 +461,7 @@ struct ModeScriptEditorSection: View {
 
     private var testRunnerDisclosure: some View {
         ExpandableSettingsRow(
-            title: "测试运行脚本",
+            title: sourceKind == .appleShortcut ? "测试运行快捷指令" : "测试运行脚本",
             isExpanded: $isTestRunnerExpanded
         ) {
             VStack(alignment: .leading, spacing: 8) {
@@ -464,18 +617,43 @@ struct ModeScriptEditorSection: View {
         return true
     }
 
+    private func reloadAvailableShortcuts() async {
+        await MainActor.run {
+            isLoadingShortcuts = true
+            shortcutsLoadError = nil
+        }
+
+        do {
+            let shortcuts = try await AppleShortcutsService.listShortcuts(timeout: 5)
+            await MainActor.run {
+                availableShortcuts = shortcuts
+                hasLoadedShortcutsOnce = true
+                isLoadingShortcuts = false
+                shortcutsLoadError = nil
+            }
+        } catch {
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            await MainActor.run {
+                hasLoadedShortcutsOnce = true
+                isLoadingShortcuts = false
+                shortcutsLoadError = message
+            }
+        }
+    }
+
     private func runScriptTest() {
         let command = currentCustomCommand
         let sample = testInputText
         isRunningTest = true
         testResult = nil
         let start = Date()
+        let timeout: TimeInterval = command.sourceKind == .appleShortcut ? 25 : 10
 
         Task {
             do {
                 let result = try await CustomCommandDeliveryRunner.run(
                     customCommand: command,
-                    timeout: 10,
+                    timeout: timeout,
                     context: CustomCommandDeliveryContext(transcript: sample)
                 )
                 let elapsedMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
@@ -488,12 +666,19 @@ struct ModeScriptEditorSection: View {
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n")
 
+                let emptyOutputPlaceholder =
+                    command.sourceKind == .appleShortcut
+                    ? (command.appleShortcutOutputHandling == .ignore
+                        ? "（快捷指令已执行；当前设置为「仅运行」，未捕获返回文本）"
+                        : "（快捷指令已执行，无返回文本）")
+                    : "（无标准输出）"
+
                 await MainActor.run {
                     isRunningTest = false
                     testResult = ScriptTestRunResult(
                         succeeded: true,
                         summary: "执行成功（退出码 0 · \(elapsedMs) ms）",
-                        output: combinedOutput.isEmpty ? "（无标准输出）" : combinedOutput
+                        output: combinedOutput.isEmpty ? emptyOutputPlaceholder : combinedOutput
                     )
                 }
             } catch {

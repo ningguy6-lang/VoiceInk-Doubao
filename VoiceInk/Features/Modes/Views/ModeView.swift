@@ -80,8 +80,9 @@ struct ModeView: View {
     }
 
     private var recommendedBlueprints: [QuickModeBlueprint] {
-        let existingWorkflows = Set(modeManager.configurations.map(\.workflowKind))
-        return QuickModeBlueprint.featuredCards.filter { !existingWorkflows.contains($0.workflow) }
+        QuickModeBlueprint.featuredCards.filter { blueprint in
+            !modeManager.configurations.contains(where: { blueprint.matchesExisting($0) })
+        }
     }
 
     private var headerControls: some View {

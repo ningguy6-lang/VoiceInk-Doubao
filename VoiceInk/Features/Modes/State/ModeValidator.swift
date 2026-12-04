@@ -37,7 +37,7 @@ enum ModeValidationError: Error, Identifiable {
         case .missingAIProviderForWorkflow(let workflowTitle):
             return "「\(workflowTitle)」需要先在「AI 模型」页面连接通用大语言模型（如 DeepSeek、OpenAI、Gemini、Ollama 等）。"
         case .emptyCustomCommand:
-            return "请先选择本地脚本文件，或填写要执行的脚本代码。"
+            return "请先选择快捷指令、本地脚本文件，或填写要执行的脚本代码。"
         case .missingScriptFile(let path):
             return "所选脚本文件不存在：\(path)"
         case .duplicateName(let name):

@@ -417,10 +417,12 @@ struct ModeConfigFormView: View {
                     sourceKind: $draft.customCommandSourceKind,
                     inlineCommand: $draft.customCommand,
                     scriptFilePath: $draft.customScriptFilePath,
-                    scriptArguments: $draft.customScriptArguments
+                    scriptArguments: $draft.customScriptArguments,
+                    appleShortcutName: $draft.appleShortcutName,
+                    appleShortcutOutputHandling: $draft.appleShortcutOutputHandling
                 )
 
-                Toggle("运行脚本前先经 AI 处理", isOn: $draft.isAIEnhancementEnabled)
+                Toggle("执行前先经 AI 处理", isOn: $draft.isAIEnhancementEnabled)
                     .onChange(of: draft.isAIEnhancementEnabled) { _, enabled in
                         if enabled {
                             ensureAIProviderAndPrompt(requiresGeneralLLM: false, preferredPromptId: nil)
