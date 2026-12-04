@@ -1,7 +1,17 @@
 import Foundation
+import os
 
 enum ShortcutStore {
     static let shortcutDidChange = Notification.Name("ShortcutStoreShortcutDidChange")
+
+    private struct CacheState {
+        var resolvedShortcuts: [ShortcutAction: Shortcut?] = [:]
+        var clearedFlags: [ShortcutAction: Bool] = [:]
+    }
+
+    /// Shortcut lookups execute inside SwiftUI view bodies and global event-tap refreshes;
+    /// caching resolved entries avoids repeated UserDefaults reads and JSON decoding.
+    private static let cache = OSAllocatedUnfairLock(initialState: CacheState())
 
     static func rawShortcut(for action: ShortcutAction) -> Shortcut? {
         guard let data = shortcutData(for: action) else { return nil }
@@ -18,11 +28,15 @@ enum ShortcutStore {
             return nil
         }
 
-        guard !isShortcutCleared(for: action) else {
-            return nil
+        if let cached = cache.withLock({ $0.resolvedShortcuts[action] }) {
+            return cached
         }
 
-        return rawShortcut(for: action)
+        let resolved: Shortcut? = isShortcutCleared(for: action) ? nil : rawShortcut(for: action)
+        cache.withLock { state in
+            state.resolvedShortcuts[action] = resolved
+        }
+        return resolved
     }
 
     static func setShortcut(_ shortcut: Shortcut?, for action: ShortcutAction) {
@@ -42,6 +56,10 @@ enum ShortcutStore {
             UserDefaults.standard.removeObject(forKey: clearedUserDefaultsKey(for: action))
             ShortcutMigration.removeLegacyCustomRecordingShortcut(for: action)
             ShortcutMigration.removeLegacyKeyboardShortcut(for: action)
+            cache.withLock { state in
+                state.resolvedShortcuts[action] = shortcut
+                state.clearedFlags[action] = false
+            }
             ShortcutDiagnostics.notice("store action=\(action.storageName) result=saved shortcut={\(shortcut.diagnosticDescription)}")
         } else {
             if shortcut != nil {
@@ -51,6 +69,10 @@ enum ShortcutStore {
             UserDefaults.standard.set(true, forKey: clearedUserDefaultsKey(for: action))
             ShortcutMigration.removeLegacyCustomRecordingShortcut(for: action)
             ShortcutMigration.removeLegacyKeyboardShortcut(for: action)
+            cache.withLock { state in
+                state.resolvedShortcuts[action] = Optional<Shortcut>.none
+                state.clearedFlags[action] = true
+            }
             ShortcutDiagnostics.notice("store action=\(action.storageName) result=cleared")
         }
 
@@ -84,11 +106,27 @@ enum ShortcutStore {
         UserDefaults.standard.removeObject(forKey: clearedUserDefaultsKey(for: action))
         ShortcutMigration.removeLegacyCustomRecordingShortcut(for: action)
         ShortcutMigration.removeLegacyKeyboardShortcut(for: action)
+        cache.withLock { state in
+            state.resolvedShortcuts[action] = Optional<Shortcut>.none
+            state.clearedFlags[action] = false
+        }
         ShortcutDiagnostics.notice("store action=\(action.storageName) result=removed")
         NotificationCenter.default.post(
             name: shortcutDidChange,
             object: action
         )
+    }
+
+    static func invalidateCache(for action: ShortcutAction? = nil) {
+        cache.withLock { state in
+            if let action {
+                state.resolvedShortcuts.removeValue(forKey: action)
+                state.clearedFlags.removeValue(forKey: action)
+            } else {
+                state.resolvedShortcuts.removeAll()
+                state.clearedFlags.removeAll()
+            }
+        }
     }
 
     static func shortcuts(for actions: [ShortcutAction]) -> [ShortcutAction: Shortcut] {
@@ -104,7 +142,14 @@ enum ShortcutStore {
     }
 
     static func isShortcutCleared(for action: ShortcutAction) -> Bool {
-        UserDefaults.standard.bool(forKey: clearedUserDefaultsKey(for: action))
+        if let cached = cache.withLock({ $0.clearedFlags[action] }) {
+            return cached
+        }
+        let value = UserDefaults.standard.bool(forKey: clearedUserDefaultsKey(for: action))
+        cache.withLock { state in
+            state.clearedFlags[action] = value
+        }
+        return value
     }
 
     private static func clearedUserDefaultsKey(for action: ShortcutAction) -> String {

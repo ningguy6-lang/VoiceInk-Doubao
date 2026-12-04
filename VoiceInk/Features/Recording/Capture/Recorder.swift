@@ -21,9 +21,7 @@ class Recorder: NSObject, ObservableObject {
     private var mediaPauseTask: Task<Void, Never>?
     private var audioRestorationTask: Task<Void, Never>?
     private var playbackSessionID: UUID?
-    private let smoothedValuesLock = NSLock()
-    private var smoothedAverage: Float = 0
-    private var smoothedPeak: Float = 0
+    private let smoothedLevels = OSAllocatedUnfairLock<(average: Float, peak: Float)>(initialState: (0, 0))
 
     /// Audio chunk callback for streaming. Can be updated while recording;
     /// changes are forwarded to the live CoreAudioRecorder.
@@ -261,24 +259,22 @@ class Recorder: NSObject, ObservableObject {
             normalizedPeak = (peakPower - minVisibleDb) / (maxVisibleDb - minVisibleDb)
         }
 
-        // Apply EMA smoothing with thread-safe access
-        smoothedValuesLock.lock()
-        smoothedAverage = smoothedAverage * 0.6 + normalizedAverage * 0.4
-        smoothedPeak = smoothedPeak * 0.6 + normalizedPeak * 0.4
-        let audioMeter = AudioMeter(
-            averagePower: Double(smoothedAverage),
-            peakPower: Double(smoothedPeak)
-        )
-        smoothedValuesLock.unlock()
-
-        return audioMeter
+        // Apply EMA smoothing with inline unfair lock (zero heap allocation).
+        return smoothedLevels.withLock { state in
+            state.average = state.average * 0.6 + normalizedAverage * 0.4
+            state.peak = state.peak * 0.6 + normalizedPeak * 0.4
+            return AudioMeter(
+                averagePower: Double(state.average),
+                peakPower: Double(state.peak)
+            )
+        }
     }
 
     private func resetAudioMeter() {
-        smoothedValuesLock.lock()
-        smoothedAverage = 0
-        smoothedPeak = 0
-        smoothedValuesLock.unlock()
+        smoothedLevels.withLock { state in
+            state.average = 0
+            state.peak = 0
+        }
     }
 
     // MARK: - Cleanup

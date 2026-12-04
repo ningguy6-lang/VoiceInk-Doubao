@@ -31,6 +31,7 @@ struct ModePipelineEditorView: View {
     @State private var isShowingDeleteConfirmation = false
     @State private var isShowingDefaultModeDeleteAlert = false
     @State private var validationErrors: [ModeValidationError] = []
+    @State private var cachedValidationErrors: [ModeValidationError] = []
     @State private var showValidationAlert = false
     @State private var promptEditorMode: PromptEditorView.Mode?
     @State private var promptEditorID = UUID()
@@ -125,7 +126,7 @@ struct ModePipelineEditorView: View {
             || !draft.triggerWords.isEmpty
     }
 
-    private var liveValidationErrors: [ModeValidationError] {
+    private func computeValidationErrors() -> [ModeValidationError] {
         let candidate = buildCandidateConfig()
         let validator = ModeValidator(modeManager: modeManager)
         return validator.validateForSave(
@@ -133,6 +134,10 @@ struct ModePipelineEditorView: View {
             mode: mode,
             connectedAIProviders: warmupSnapshot.connectedAIProviders
         )
+    }
+
+    private func refreshCachedValidationErrors() {
+        cachedValidationErrors = computeValidationErrors()
     }
 
     private var boundModeShortcut: Shortcut? {
@@ -168,12 +173,17 @@ struct ModePipelineEditorView: View {
         .onChange(of: draft) { _, _ in
             guard hasPrepared else { return }
             draft.applyOutputInvariants()
+            refreshCachedValidationErrors()
             if !mode.isAdding {
                 scheduleAutoSave()
             }
         }
         .onChange(of: draft.selectedAIProvider) { _, _ in
             applyVoiceInkRefineRulesIfNeeded()
+        }
+        .onChange(of: modeWarmupStore.snapshot.connectedAIProviders) { _, _ in
+            guard hasPrepared else { return }
+            refreshCachedValidationErrors()
         }
         .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { _ in
             shortcutRefreshToken += 1
@@ -234,7 +244,7 @@ struct ModePipelineEditorView: View {
     // MARK: - Mode Identity Header Bar
 
     private var identityHeaderBar: some View {
-        let errors = liveValidationErrors
+        let errors = cachedValidationErrors
 
         return HStack(spacing: 12) {
             Button {
@@ -1553,6 +1563,7 @@ struct ModePipelineEditorView: View {
         }
 
         hasPrepared = true
+        refreshCachedValidationErrors()
     }
 
     private func buildCandidateConfig() -> ModeConfig {
@@ -1597,6 +1608,7 @@ struct ModePipelineEditorView: View {
         draft = ModeConfigDraft(mode: .edit(latest), modeManager: modeManager)
         DispatchQueue.main.async {
             hasPrepared = true
+            refreshCachedValidationErrors()
         }
     }
 

@@ -12,6 +12,15 @@ final class APIKeyManager {
     /// All provider key writes go through this class, so save/delete keep the cache exact.
     private let keyPresence = OSAllocatedUnfairLock<[String: Bool]>(initialState: [:])
     private let keyValues = OSAllocatedUnfairLock<[String: String?]>(initialState: [:])
+    private let mutationCounter = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+    var mutationVersion: UInt64 {
+        mutationCounter.withLock { $0 }
+    }
+
+    private func bumpMutationVersion() {
+        mutationCounter.withLock { $0 &+= 1 }
+    }
 
     /// Provider to Keychain identifier mapping.
     private static let providerToKeychainKey: [String: String] = [
@@ -46,6 +55,7 @@ final class APIKeyManager {
         let success = keychain.save(key, forKey: keyIdentifier)
         keyPresence.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
         keyValues.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
+        bumpMutationVersion()
         if success {
             logger.info(
                 "Saved API key for provider: \(provider, privacy: .public) with key: \(keyIdentifier, privacy: .public)"
@@ -72,6 +82,7 @@ final class APIKeyManager {
         let success = keychain.delete(forKey: keyIdentifier)
         keyPresence.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
         keyValues.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
+        bumpMutationVersion()
         if success {
             logger.info("Deleted API key for provider: \(provider, privacy: .public)")
         }
@@ -97,6 +108,7 @@ final class APIKeyManager {
     func saveCustomModelAPIKey(_ key: String, forModelId modelId: UUID) -> Bool {
         let keyIdentifier = customModelKeyIdentifier(for: modelId)
         let success = keychain.save(key, forKey: keyIdentifier)
+        keyValues.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
         if success {
             logger.info("Saved API key for custom model: \(modelId.uuidString, privacy: .public)")
         }
@@ -106,7 +118,12 @@ final class APIKeyManager {
     /// Retrieves an API key for a custom model.
     func getCustomModelAPIKey(forModelId modelId: UUID) -> String? {
         let keyIdentifier = customModelKeyIdentifier(for: modelId)
-        return keychain.getString(forKey: keyIdentifier)
+        if let cached = keyValues.withLock({ $0[keyIdentifier] }) {
+            return cached
+        }
+        let value = keychain.getString(forKey: keyIdentifier)
+        keyValues.withLock { $0[keyIdentifier] = value }
+        return value
     }
 
     /// Deletes an API key for a custom model.
@@ -114,6 +131,7 @@ final class APIKeyManager {
     func deleteCustomModelAPIKey(forModelId modelId: UUID) -> Bool {
         let keyIdentifier = customModelKeyIdentifier(for: modelId)
         let success = keychain.delete(forKey: keyIdentifier)
+        keyValues.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
         if success {
             logger.info("Deleted API key for custom model: \(modelId.uuidString, privacy: .public)")
         }
@@ -126,6 +144,7 @@ final class APIKeyManager {
     func saveCustomAIProviderAPIKey(_ key: String, forProviderId providerId: UUID) -> Bool {
         let keyIdentifier = customAIProviderKeyIdentifier(for: providerId)
         let success = keychain.save(key, forKey: keyIdentifier)
+        keyValues.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
         if success {
             logger.info("Saved API key for custom AI provider: \(providerId.uuidString, privacy: .public)")
         }
@@ -134,13 +153,19 @@ final class APIKeyManager {
 
     func getCustomAIProviderAPIKey(forProviderId providerId: UUID) -> String? {
         let keyIdentifier = customAIProviderKeyIdentifier(for: providerId)
-        return keychain.getString(forKey: keyIdentifier)
+        if let cached = keyValues.withLock({ $0[keyIdentifier] }) {
+            return cached
+        }
+        let value = keychain.getString(forKey: keyIdentifier)
+        keyValues.withLock { $0[keyIdentifier] = value }
+        return value
     }
 
     @discardableResult
     func deleteCustomAIProviderAPIKey(forProviderId providerId: UUID) -> Bool {
         let keyIdentifier = customAIProviderKeyIdentifier(for: providerId)
         let success = keychain.delete(forKey: keyIdentifier)
+        keyValues.withLock { _ = $0.removeValue(forKey: keyIdentifier) }
         if success {
             logger.info("Deleted API key for custom AI provider: \(providerId.uuidString, privacy: .public)")
         }

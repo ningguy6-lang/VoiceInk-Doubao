@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DashboardInsightCardBackground: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    var cornerRadius: CGFloat = DashboardLayout.cardCornerRadius
+    var cornerRadius: CGFloat = 14
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

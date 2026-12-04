@@ -210,8 +210,9 @@ struct ProgressAnimation: View {
     private let dotSize: CGFloat = 3
     private let dotSpacing: CGFloat = 2
 
-    @State private var currentDot = 0
-    @State private var timer: Timer?
+    private var totalWidth: CGFloat {
+        CGFloat(dotCount) * dotSize + CGFloat(dotCount - 1) * dotSpacing
+    }
 
     init(color: Color = .white, animationSpeed: Double = 0.3) {
         self.color = color
@@ -219,26 +220,25 @@ struct ProgressAnimation: View {
     }
 
     var body: some View {
-        HStack(spacing: dotSpacing) {
-            ForEach(0..<dotCount, id: \.self) { index in
-                RoundedRectangle(cornerRadius: dotSize / 2)
-                    .fill(color.opacity(index <= currentDot ? 0.85 : 0.25))
-                    .frame(width: dotSize, height: dotSize)
-            }
-        }
-        .onAppear { startAnimation() }
-        .onDisappear {
-            timer?.invalidate()
-            timer = nil
-        }
-    }
+        TimelineView(.periodic(from: .now, by: max(0.05, animationSpeed))) { context in
+            let cycle = dotCount + 2
+            let step = Int(context.date.timeIntervalSinceReferenceDate / max(0.05, animationSpeed)) % cycle
+            let currentDot = step > dotCount ? -1 : step
 
-    private func startAnimation() {
-        timer?.invalidate()
-        currentDot = 0
-        timer = Timer.scheduledTimer(withTimeInterval: animationSpeed, repeats: true) { _ in
-            currentDot = (currentDot + 1) % (dotCount + 2)
-            if currentDot > dotCount { currentDot = -1 }
+            Canvas { graphics, _ in
+                let radius = dotSize / 2
+                let activeFill = GraphicsContext.Shading.color(color.opacity(0.85))
+                let idleFill = GraphicsContext.Shading.color(color.opacity(0.25))
+                for index in 0..<dotCount {
+                    let x = CGFloat(index) * (dotSize + dotSpacing)
+                    let rect = CGRect(x: x, y: 0, width: dotSize, height: dotSize)
+                    graphics.fill(
+                        Path(roundedRect: rect, cornerRadius: radius),
+                        with: index <= currentDot ? activeFill : idleFill
+                    )
+                }
+            }
+            .frame(width: totalWidth, height: dotSize)
         }
     }
 }

@@ -88,6 +88,32 @@ enum DashboardStatsLoader {
                 uniqueKeysWithValues: thisYearDailyActivity.enumerated().map { index, point in
                     (calendar.startOfDay(for: point.date), index)
                 })
+            let todayStartRef = windows.todayInterval.start.timeIntervalSinceReferenceDate
+            let todayEndRef = windows.todayInterval.end.timeIntervalSinceReferenceDate
+            let recent7StartRef = windows.recentSevenDayInterval.start.timeIntervalSinceReferenceDate
+            let recent7EndRef = windows.recentSevenDayInterval.end.timeIntervalSinceReferenceDate
+            let prev7StartRef = windows.previousSevenDayInterval.start.timeIntervalSinceReferenceDate
+            let prev7EndRef = windows.previousSevenDayInterval.end.timeIntervalSinceReferenceDate
+            let recent30StartRef = windows.recentThirtyDayInterval.start.timeIntervalSinceReferenceDate
+            let recent30EndRef = windows.recentThirtyDayInterval.end.timeIntervalSinceReferenceDate
+            let thisYearStartRef = windows.thisYearInterval.start.timeIntervalSinceReferenceDate
+            let thisYearEndRef = windows.thisYearInterval.end.timeIntervalSinceReferenceDate
+
+            // Records are fetched in chronological ascending order, so consecutive records
+            // on the same hour/day/month hit a 1-slot cache without repeating Calendar math.
+            var cachedDayStart = Date.distantPast
+            var cachedDayStartRef: TimeInterval = .infinity
+            var cachedDayEndRef: TimeInterval = -.infinity
+
+            var cachedMonthStart = Date.distantPast
+            var cachedMonthStartRef: TimeInterval = .infinity
+            var cachedMonthEndRef: TimeInterval = -.infinity
+
+            var cachedHourStart = Date.distantPast
+            var cachedHourStartRef: TimeInterval = .infinity
+            var cachedHourEndRef: TimeInterval = -.infinity
+            var cachedHourComponent = 0
+
             var offset = 0
 
             while offset < count {
@@ -109,65 +135,112 @@ enum DashboardStatsLoader {
                 }
 
                 for metric in records {
-                    words += metric.wordCount
-                    duration += metric.audioDuration
+                    let timestamp = metric.timestamp
+                    let tsRef = timestamp.timeIntervalSinceReferenceDate
+                    let metricWords = metric.wordCount
+                    let metricDuration = metric.audioDuration
 
-                    if windows.todayInterval.contains(metric.timestamp) {
+                    words += metricWords
+                    duration += metricDuration
+
+                    let isToday = tsRef >= todayStartRef && tsRef <= todayEndRef
+                    let isRecent7 = tsRef >= recent7StartRef && tsRef <= recent7EndRef
+                    let isPrevious7 = !isRecent7 && tsRef >= prev7StartRef && tsRef <= prev7EndRef
+                    let isRecent30 = tsRef >= recent30StartRef && tsRef <= recent30EndRef
+                    let isThisYear = tsRef >= thisYearStartRef && tsRef <= thisYearEndRef
+
+                    if isToday {
                         todayCount += 1
-                        todayWords += metric.wordCount
-                        todayDuration += metric.audioDuration
+                        todayWords += metricWords
+                        todayDuration += metricDuration
                     }
 
-                    if windows.recentSevenDayInterval.contains(metric.timestamp) {
+                    if isRecent7 {
                         recentSevenDayCount += 1
-                        recentSevenDayWords += metric.wordCount
-                        recentSevenDayDuration += metric.audioDuration
-                    } else if windows.previousSevenDayInterval.contains(metric.timestamp) {
+                        recentSevenDayWords += metricWords
+                        recentSevenDayDuration += metricDuration
+                    } else if isPrevious7 {
                         previousSevenDayCount += 1
-                        previousSevenDayWords += metric.wordCount
-                        previousSevenDayDuration += metric.audioDuration
+                        previousSevenDayWords += metricWords
+                        previousSevenDayDuration += metricDuration
                     }
 
-                    if windows.recentThirtyDayInterval.contains(metric.timestamp) {
+                    if isRecent30 {
                         lastThirtyDayCount += 1
-                        lastThirtyDayWords += metric.wordCount
-                        lastThirtyDayDuration += metric.audioDuration
+                        lastThirtyDayWords += metricWords
+                        lastThirtyDayDuration += metricDuration
                     }
 
-                    if windows.thisYearInterval.contains(metric.timestamp) {
+                    if isThisYear {
                         thisYearCount += 1
-                        thisYearWords += metric.wordCount
-                        thisYearDuration += metric.audioDuration
+                        thisYearWords += metricWords
+                        thisYearDuration += metricDuration
                     }
 
-                    let metricHourStart = startOfHour(for: metric.timestamp, calendar: calendar)
-                    if let todayHourIndex = todayHourIndices[metricHourStart] {
-                        todayProductivity[todayHourIndex].words += metric.wordCount
+                    if !(tsRef >= cachedHourStartRef && tsRef < cachedHourEndRef) {
+                        if let hourInterval = calendar.dateInterval(of: .hour, for: timestamp) {
+                            cachedHourStart = hourInterval.start
+                            cachedHourStartRef = hourInterval.start.timeIntervalSinceReferenceDate
+                            cachedHourEndRef = hourInterval.end.timeIntervalSinceReferenceDate
+                        } else {
+                            cachedHourStart = startOfHour(for: timestamp, calendar: calendar)
+                            cachedHourStartRef = cachedHourStart.timeIntervalSinceReferenceDate
+                            cachedHourEndRef = cachedHourStartRef + 3600
+                        }
+                        cachedHourComponent = calendar.component(.hour, from: cachedHourStart)
+                    }
+                    let metricHourStart = cachedHourStart
+                    let metricHour = cachedHourComponent
+
+                    if isToday, let todayHourIndex = todayHourIndices[metricHourStart] {
+                        todayProductivity[todayHourIndex].words += metricWords
                     }
 
-                    let metricDay = calendar.startOfDay(for: metric.timestamp)
-                    if let weekIndex = sevenDayIndices[metricDay] {
-                        lastSevenDayProductivity[weekIndex].words += metric.wordCount
+                    if !(tsRef >= cachedDayStartRef && tsRef < cachedDayEndRef) {
+                        if let dayInterval = calendar.dateInterval(of: .day, for: timestamp) {
+                            cachedDayStart = dayInterval.start
+                            cachedDayStartRef = dayInterval.start.timeIntervalSinceReferenceDate
+                            cachedDayEndRef = dayInterval.end.timeIntervalSinceReferenceDate
+                        } else {
+                            cachedDayStart = calendar.startOfDay(for: timestamp)
+                            cachedDayStartRef = cachedDayStart.timeIntervalSinceReferenceDate
+                            cachedDayEndRef = cachedDayStartRef + 86_400
+                        }
                     }
-                    if let monthIndex = thirtyDayIndices[metricDay] {
-                        lastThirtyDayProductivity[monthIndex].words += metric.wordCount
+                    let metricDay = cachedDayStart
+
+                    if isRecent7, let weekIndex = sevenDayIndices[metricDay] {
+                        lastSevenDayProductivity[weekIndex].words += metricWords
                     }
-                    if windows.thisYearInterval.contains(metric.timestamp) {
-                        let metricMonth = startOfMonth(for: metric.timestamp, calendar: calendar)
+                    if isRecent30, let monthIndex = thirtyDayIndices[metricDay] {
+                        lastThirtyDayProductivity[monthIndex].words += metricWords
+                    }
+
+                    if !(tsRef >= cachedMonthStartRef && tsRef < cachedMonthEndRef) {
+                        if let monthInterval = calendar.dateInterval(of: .month, for: timestamp) {
+                            cachedMonthStart = monthInterval.start
+                            cachedMonthStartRef = monthInterval.start.timeIntervalSinceReferenceDate
+                            cachedMonthEndRef = monthInterval.end.timeIntervalSinceReferenceDate
+                        } else {
+                            cachedMonthStart = startOfMonth(for: timestamp, calendar: calendar)
+                            cachedMonthStartRef = cachedMonthStart.timeIntervalSinceReferenceDate
+                            cachedMonthEndRef = cachedMonthStartRef
+                        }
+                    }
+                    let metricMonth = cachedMonthStart
+
+                    if isThisYear {
                         if let thisYearIndex = thisYearMonthIndices[metricMonth] {
-                            thisYearProductivity[thisYearIndex].words += metric.wordCount
+                            thisYearProductivity[thisYearIndex].words += metricWords
                         }
                         if let thisYearDayIndex = thisYearDayIndices[metricDay] {
-                            thisYearDailyActivity[thisYearDayIndex].words += metric.wordCount
+                            thisYearDailyActivity[thisYearDayIndex].words += metricWords
                         }
                     }
-                    allTimeMonthWords[startOfMonth(for: metric.timestamp, calendar: calendar), default: 0] +=
-                        metric.wordCount
-                    allTimeDayWords[metricDay, default: 0] += metric.wordCount
+                    allTimeMonthWords[metricMonth, default: 0] += metricWords
+                    allTimeDayWords[metricDay, default: 0] += metricWords
 
-                    let metricHour = calendar.component(.hour, from: metric.timestamp)
-
-                    if windows.todayInterval.contains(metric.timestamp) {
+                    if isToday {
                         addModelPerformance(
                             for: metric,
                             transcriptionPerformance: &todayTranscriptionPerformance,
@@ -180,7 +253,7 @@ enum DashboardStatsLoader {
                         )
                         addPeakHour(for: metric, hour: metricHour, day: metricDay, to: &todayPeakHours)
                     }
-                    if windows.recentSevenDayInterval.contains(metric.timestamp) {
+                    if isRecent7 {
                         addModelPerformance(
                             for: metric,
                             transcriptionPerformance: &lastSevenDayTranscriptionPerformance,
@@ -193,7 +266,7 @@ enum DashboardStatsLoader {
                         )
                         addPeakHour(for: metric, hour: metricHour, day: metricDay, to: &lastSevenDayPeakHours)
                     }
-                    if windows.recentThirtyDayInterval.contains(metric.timestamp) {
+                    if isRecent30 {
                         addModelPerformance(
                             for: metric,
                             transcriptionPerformance: &lastThirtyDayTranscriptionPerformance,
@@ -206,7 +279,7 @@ enum DashboardStatsLoader {
                         )
                         addPeakHour(for: metric, hour: metricHour, day: metricDay, to: &lastThirtyDayPeakHours)
                     }
-                    if windows.thisYearInterval.contains(metric.timestamp) {
+                    if isThisYear {
                         addModelPerformance(
                             for: metric,
                             transcriptionPerformance: &thisYearTranscriptionPerformance,

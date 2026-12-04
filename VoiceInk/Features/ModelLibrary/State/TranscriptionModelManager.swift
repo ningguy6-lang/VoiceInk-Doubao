@@ -10,6 +10,10 @@ class TranscriptionModelManager: ObservableObject {
     private weak var whisperModelManager: WhisperModelManager?
     private weak var fluidAudioModelManager: FluidAudioModelManager?
     private let transcribeCppModelManager = TranscribeCppModelManager.shared
+    private var cachedUsableModels: [any TranscriptionModel]?
+    private var cachedUsableModelsKeyVersion: UInt64 = 0
+    private var cachedWhisperModelCount: Int = -1
+    private var cacheInvalidationObservers: [NSObjectProtocol] = []
 
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "TranscriptionModelManager")
 
@@ -39,15 +43,41 @@ class TranscriptionModelManager: ObservableObject {
             self?.refreshAllAvailableModels()
         }
 
+        let notificationNames: [Notification.Name] = [.aiProviderKeyChanged, .AppSettingsDidChange]
+        cacheInvalidationObservers = notificationNames.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.invalidateUsableModelsCache()
+                }
+            }
+        }
+    }
+
+    deinit {
+        cacheInvalidationObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    func invalidateUsableModelsCache() {
+        cachedUsableModels = nil
     }
 
     // MARK: - Computed: usable models
 
     var usableModels: [any TranscriptionModel] {
-        allAvailableModels.filter { model in
+        let keyVersion = APIKeyManager.shared.mutationVersion
+        let whisperCount = whisperModelManager?.availableModels.count ?? 0
+        if let cachedUsableModels,
+            cachedUsableModelsKeyVersion == keyVersion,
+            cachedWhisperModelCount == whisperCount
+        {
+            return cachedUsableModels
+        }
+
+        let downloadedWhisperNames = Set((whisperModelManager?.availableModels ?? []).map(\.name))
+        let computed = allAvailableModels.filter { model in
             switch model.provider {
             case .whisper:
-                return whisperModelManager?.availableModels.contains { $0.name == model.name } ?? false
+                return downloadedWhisperNames.contains(model.name)
             case .fluidAudio:
                 return fluidAudioModelManager?.isFluidAudioModelDownloaded(named: model.name) ?? false
             case .transcribeCpp:
@@ -63,6 +93,11 @@ class TranscriptionModelManager: ObservableObject {
                 return false
             }
         }
+
+        cachedUsableModels = computed
+        cachedUsableModelsKeyVersion = keyVersion
+        cachedWhisperModelCount = whisperCount
+        return computed
     }
 
     func isAvailableOnCurrentOS(_ model: any TranscriptionModel) -> Bool {
@@ -140,6 +175,7 @@ class TranscriptionModelManager: ObservableObject {
         }
 
         allAvailableModels = models
+        invalidateUsableModelsCache()
 
         if let currentSelection,
             let updatedModel = TranscriptionModelRegistry.model(forSelectionKey: currentSelection, in: allAvailableModels)

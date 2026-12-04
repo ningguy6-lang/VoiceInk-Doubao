@@ -125,7 +125,6 @@ final class ModeFormWarmupStore: ObservableObject {
         if dependenciesChanged || !hasSnapshot {
             refreshSnapshot()
         }
-        loadInstalledAppsIfNeeded()
     }
 
     func refreshSnapshot() {

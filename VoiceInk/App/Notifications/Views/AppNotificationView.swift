@@ -9,7 +9,6 @@ struct AppNotificationView: View {
     var actionButton: (label: String, action: () -> Void)? = nil
 
     @State private var progress: Double = 1.0
-    @State private var timer: Timer?
 
     enum NotificationType {
         case error
@@ -120,37 +119,20 @@ struct AppNotificationView: View {
                     Rectangle()
                         .fill(type.iconColor.opacity(0.8))
                         .frame(width: geometry.size.width * max(0, progress), height: 2)
-                        .animation(.linear(duration: 0.1), value: progress)
                 }
                 .frame(height: 2)
             }
             .clipShape(RoundedRectangle(cornerRadius: AppTheme.Radius.card, style: .continuous))
         )
         .onAppear {
-            startProgressTimer()
-        }
-        .onDisappear {
-            timer?.invalidate()
+            withAnimation(.linear(duration: max(0.1, duration))) {
+                progress = 0
+            }
         }
         .onTapGesture {
             if let onTap = onTap {
                 onTap()
                 onClose()
-            }
-        }
-    }
-
-    private func startProgressTimer() {
-        let updateInterval: TimeInterval = 0.1
-        let totalSteps = duration / updateInterval
-        let stepDecrement = 1.0 / totalSteps
-
-        timer = Timer.scheduledTimer(withTimeInterval: updateInterval, repeats: true) { _ in
-            if progress > 0 {
-                progress = max(0, progress - stepDecrement)
-            } else {
-                timer?.invalidate()
-                timer = nil
             }
         }
     }

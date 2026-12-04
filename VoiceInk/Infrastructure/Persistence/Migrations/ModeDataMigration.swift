@@ -83,6 +83,7 @@ extension ModeManager {
                 defaults.set(defaults.bool(forKey: oldClearedKey), forKey: newClearedKey)
             }
         }
+        ShortcutStore.invalidateCache()
     }
 }
 
