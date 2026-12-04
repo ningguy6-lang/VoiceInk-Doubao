@@ -62,6 +62,12 @@ class CloudTranscriptionService: TranscriptionService {
             guard let cloudProvider = CloudProviderRegistry.provider(for: model.provider) else {
                 throw CloudTranscriptionError.unsupportedProvider
             }
+            if model.provider == .doubao, model.name == DoubaoProvider.seedASRStreamingModelName {
+                throw CloudTranscriptionError.apiRequestFailed(
+                    statusCode: 400,
+                    message: "「Doubao Seed ASR 2.0（实时流式）」仅用于实时录音流式识别；离线文件请选用「Doubao Seed ASR 2.0（文件）」或「Doubao BigASR Flash（文件）」。"
+                )
+            }
             let apiKey = try requireAPIKey(forProvider: cloudProvider.providerKey)
             return try await ZoomScribeRequestOptions.$textPolishingRequested.withValue(
                 context.zoomTextPolishingEnabled

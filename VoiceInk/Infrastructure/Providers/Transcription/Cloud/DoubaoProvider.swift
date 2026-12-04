@@ -20,14 +20,14 @@ enum DoubaoRecognitionRoute {
     }
 
     func apiKey(using read: (String) -> String? = APIKeyManager.shared.getAPIKey(forProvider:)) -> String? {
-        if let key = read(credentialProvider) { return key }
-        return self == .streaming ? read(Self.file.credentialProvider) : nil
+        read(credentialProvider)
     }
 }
 
 struct DoubaoProvider: CloudProvider {
     private static let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "DoubaoProvider")
     static let seedASRResourceID = "volc.seedasr.auc"
+    static let seedASRStreamingModelName = "volc.seedasr.sauc"
     static let flashASRResourceID = "volc.bigasr.auc_turbo"
     static let seedASRStreamingDurationResourceID = "volc.seedasr.sauc.duration"
     static let seedASRStreamingConcurrentResourceID = "volc.seedasr.sauc.concurrent"
@@ -109,16 +109,31 @@ struct DoubaoProvider: CloudProvider {
     let includesAutoDetect: Bool = true
 
     func hasConfiguredKey(for modelName: String?) -> Bool {
-        DoubaoRecognitionRoute.file.hasSavedKey
-            || ((modelName == nil || modelName == Self.seedASRResourceID) && DoubaoRecognitionRoute.streaming.hasSavedKey)
+        switch modelName {
+        case nil:
+            return DoubaoRecognitionRoute.file.hasSavedKey || DoubaoRecognitionRoute.streaming.hasSavedKey
+        case Self.seedASRStreamingModelName:
+            return DoubaoRecognitionRoute.streaming.hasSavedKey
+        default:
+            return DoubaoRecognitionRoute.file.hasSavedKey
+        }
     }
 
     var models: [CloudModel] {
         [
             CloudModel(
                 name: Self.seedASRResourceID,
-                displayName: "Doubao Seed ASR 2.0",
-                description: "ByteDance Doubao Seed ASR 2.0 (real-time WebSocket streaming + async file fallback).",
+                displayName: "Doubao Seed ASR 2.0（文件）",
+                description: "字节豆包 Seed ASR 2.0 录音文件异步识别（仅使用文件识别密钥）。",
+                provider: .doubao,
+                isMultilingual: true,
+                supportsStreaming: false,
+                supportedLanguages: LanguageDictionary.forCodes(Self.supportedLanguageCodes, includesAutoDetect: true)
+            ),
+            CloudModel(
+                name: Self.seedASRStreamingModelName,
+                displayName: "Doubao Seed ASR 2.0（实时流式）",
+                description: "字节豆包 SAUC v3 WebSocket 实时流式语音识别（仅使用流式识别密钥）。",
                 provider: .doubao,
                 isMultilingual: true,
                 supportsStreaming: true,
@@ -126,8 +141,8 @@ struct DoubaoProvider: CloudProvider {
             ),
             CloudModel(
                 name: Self.flashASRResourceID,
-                displayName: "Doubao BigASR Flash",
-                description: "ByteDance Doubao Flash file transcription (single synchronous Base64 request).",
+                displayName: "Doubao BigASR Flash（文件）",
+                description: "字节豆包 Flash 极速单次文件识别（仅使用文件识别密钥）。",
                 provider: .doubao,
                 isMultilingual: true,
                 supportsStreaming: false,
@@ -140,6 +155,12 @@ struct DoubaoProvider: CloudProvider {
         audioData: Data, fileName: String, apiKey: String, model: String, language: String?,
         customVocabulary: [String], timeout: TimeInterval
     ) async throws -> String {
+        if model == Self.seedASRStreamingModelName {
+            throw CloudTranscriptionError.apiRequestFailed(
+                statusCode: 400,
+                message: "「Doubao Seed ASR 2.0（实时流式）」仅用于实时录音流式识别；离线文件请选用「Doubao Seed ASR 2.0（文件）」或「Doubao BigASR Flash（文件）」。"
+            )
+        }
         let sanitizedKey = Self.sanitizeAPIKey(apiKey)
         guard !sanitizedKey.isEmpty else {
             throw CloudTranscriptionError.missingAPIKey

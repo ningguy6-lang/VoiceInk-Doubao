@@ -3,15 +3,26 @@ import SwiftUI
 extension ModeConfig {
     var doubaoRecordingRoute: DoubaoRecognitionRoute? {
         switch selectedTranscriptionModelName {
-        case DoubaoProvider.seedASRResourceID: return isRealtimeTranscriptionEnabled ? .streaming : .file
-        case DoubaoProvider.flashASRResourceID: return .file
-        default: return nil
+        case DoubaoProvider.seedASRStreamingModelName:
+            return .streaming
+        case DoubaoProvider.seedASRResourceID, DoubaoProvider.flashASRResourceID:
+            return .file
+        default:
+            return nil
         }
     }
 
     mutating func selectDoubaoRecordingRoute(_ route: DoubaoRecognitionRoute) {
-        let useFlash = route == .file && selectedTranscriptionModelName == DoubaoProvider.flashASRResourceID
-        let name = useFlash ? DoubaoProvider.flashASRResourceID : DoubaoProvider.seedASRResourceID
+        let name: String
+        switch route {
+        case .streaming:
+            name = DoubaoProvider.seedASRStreamingModelName
+        case .file:
+            name =
+                selectedTranscriptionModelName == DoubaoProvider.flashASRResourceID
+                ? DoubaoProvider.flashASRResourceID
+                : DoubaoProvider.seedASRResourceID
+        }
         guard let model = DoubaoProvider().models.first(where: { $0.name == name }) else { return }
         selectedTranscriptionModelName = model.selectionKey
         isRealtimeTranscriptionEnabled = route == .streaming
@@ -23,6 +34,7 @@ extension ModeConfig {
 
 struct DoubaoRecordingModePicker: View {
     let hasFileKey: Bool
+    let hasStreamingKey: Bool
     @ObservedObject private var modeManager = ModeManager.shared
 
     var body: some View {
@@ -48,13 +60,12 @@ struct DoubaoRecordingModePicker: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     if mode.doubaoRecordingRoute == .file && !hasFileKey {
-                        Text("请在下方添加文件识别密钥。")
+                        Text("尚未配置文件识别密钥，请在下方添加并验证后再使用。")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if mode.doubaoRecordingRoute == .streaming
-                        && DoubaoStreamingProvider.isKnownUnauthorizedForCurrentConfig()
-                    {
-                        Text("当前密钥暂无此流式资源权限（HTTP 403），已自动直连文件识别以避免每次录音等待；可在下方配置流式密钥或切换资源 ID 后测试。")
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if mode.doubaoRecordingRoute == .streaming && !hasStreamingKey {
+                        Text("尚未配置流式识别密钥，请在下方添加并验证后再使用。")
                             .font(.caption)
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)

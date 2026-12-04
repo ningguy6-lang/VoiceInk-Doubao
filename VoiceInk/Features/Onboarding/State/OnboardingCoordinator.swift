@@ -372,7 +372,9 @@ final class OnboardingCoordinator: ObservableObject {
     }
 
     func selectedTranscriptionModel(for provider: any CloudProvider) -> CloudModel? {
-        provider.models.first(where: \.supportsStreaming) ?? provider.models.first
+        let configuredModels = provider.models.filter { provider.hasConfiguredKey(for: $0.name) }
+        let candidates = configuredModels.isEmpty ? provider.models : configuredModels
+        return candidates.first(where: \.supportsStreaming) ?? candidates.first
     }
 
     func selectedOnboardingProviderBinding(aiService: AIService) -> Binding<AIProvider> {

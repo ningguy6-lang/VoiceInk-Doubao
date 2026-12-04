@@ -271,9 +271,14 @@ class TranscriptionPipeline {
             vocabularyPreparation.finish()
             let errorDescription = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
 
-            if let nativeAppleError = error as? NativeAppleTranscriptionService.ServiceError,
-                nativeAppleError.shouldShowNotification
-            {
+            let shouldNotifyError: Bool
+            if let nativeAppleError = error as? NativeAppleTranscriptionService.ServiceError {
+                shouldNotifyError = nativeAppleError.shouldShowNotification
+            } else {
+                shouldNotifyError = error is StreamingTranscriptionError || error is CloudTranscriptionError
+            }
+
+            if shouldNotifyError {
                 await MainActor.run {
                     NotificationManager.shared.showNotification(
                         title: errorDescription,

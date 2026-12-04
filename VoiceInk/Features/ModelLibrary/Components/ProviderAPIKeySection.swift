@@ -9,7 +9,6 @@ struct ProviderAPIKeySection: View {
 
     @State private var apiKey = ""
     @State private var savedKey: String?
-    @State private var canTestSharedKey = false
     @State private var isReplacingKey = false
     @State private var isVerifying = false
     @State private var verificationTask: Task<Void, Never>?
@@ -45,21 +44,11 @@ struct ProviderAPIKeySection: View {
                     apiKeyInputRow
                 }
 
-                if route == .streaming && savedKey == nil {
-                    HStack {
-                        Text("未单独设置时使用文件识别密钥。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if canTestSharedKey {
-                            Button("测试共用密钥") {
-                                if let key = DoubaoRecognitionRoute.file.apiKey() {
-                                    check(key, save: false)
-                                }
-                            }
-                            .controlSize(.small)
-                            .disabled(isVerifying)
-                        }
-                    }
+                if savedKey == nil, let routeHint = routeUsageHint {
+                    Text(routeHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 verificationStatusMessage
             }
@@ -292,9 +281,19 @@ struct ProviderAPIKeySection: View {
             "\(trimmedKey.prefix(4))\(String(repeating: "\u{2022}", count: max(4, trimmedKey.count - 8)))\(trimmedKey.suffix(4))"
     }
 
+    private var routeUsageHint: String? {
+        switch route {
+        case .file:
+            return "用于「Doubao Seed ASR 2.0（文件）」与「Doubao BigASR Flash（文件）」，验证保存后即可在模式中选用。"
+        case .streaming:
+            return "用于「Doubao Seed ASR 2.0（实时流式）」，验证保存后即可在模式中选用。"
+        case nil:
+            return nil
+        }
+    }
+
     private func reloadKeys() {
         savedKey = APIKeyManager.shared.getAPIKey(forProvider: keyProvider)
-        canTestSharedKey = route == .streaming && DoubaoRecognitionRoute.file.hasSavedKey
     }
 
     private func check(_ rawKey: String, save: Bool) {

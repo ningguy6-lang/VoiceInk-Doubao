@@ -53,7 +53,6 @@ struct ModeConfigDraft {
         switch mode {
         case .add:
             let inheritedConfig = modeManager.currentEffectiveConfiguration
-            let inheritedModelName = inheritedConfig?.selectedTranscriptionModelName
 
             id = UUID()
             name = ""
@@ -64,11 +63,8 @@ struct ModeConfigDraft {
             triggerWords = []
             isAIEnhancementEnabled = false
             selectedPromptId = inheritedConfig?.selectedPrompt.flatMap { UUID(uuidString: $0) }
-            selectedTranscriptionModelName = inheritedModelName
-            isRealtimeTranscriptionEnabled = Self.defaultRealtimeEnabled(
-                forModelName: inheritedModelName,
-                inheritedValue: inheritedConfig?.isRealtimeTranscriptionEnabled
-            )
+            selectedTranscriptionModelName = inheritedConfig?.selectedTranscriptionModelName
+            isRealtimeTranscriptionEnabled = inheritedConfig?.isRealtimeTranscriptionEnabled ?? true
             selectedLanguage = inheritedConfig?.selectedLanguage
             zoomTextPolishingEnabled = false
             isTextFormattingEnabled = true
@@ -87,7 +83,6 @@ struct ModeConfigDraft {
 
         case .addFromBlueprint(let blueprint):
             let inheritedConfig = modeManager.currentEffectiveConfiguration
-            let inheritedModelName = inheritedConfig?.selectedTranscriptionModelName
 
             id = UUID()
             name = Self.uniqueModeName(base: blueprint.defaultName, existing: modeManager.configurations.map(\.name))
@@ -98,11 +93,8 @@ struct ModeConfigDraft {
             triggerWords = []
             isAIEnhancementEnabled = blueprint.usesAI
             selectedPromptId = blueprint.promptId
-            selectedTranscriptionModelName = inheritedModelName
-            isRealtimeTranscriptionEnabled = Self.defaultRealtimeEnabled(
-                forModelName: inheritedModelName,
-                inheritedValue: inheritedConfig?.isRealtimeTranscriptionEnabled
-            )
+            selectedTranscriptionModelName = inheritedConfig?.selectedTranscriptionModelName
+            isRealtimeTranscriptionEnabled = inheritedConfig?.isRealtimeTranscriptionEnabled ?? true
             selectedLanguage = inheritedConfig?.selectedLanguage ?? "auto"
             zoomTextPolishingEnabled = false
             isTextFormattingEnabled = blueprint == .aiPolish
@@ -148,13 +140,6 @@ struct ModeConfigDraft {
             isTranscriptionFormattingExpanded = false
             sourceConfig = latestConfig
         }
-    }
-
-    private static func defaultRealtimeEnabled(forModelName modelName: String?, inheritedValue: Bool?) -> Bool {
-        if modelName == DoubaoProvider.seedASRResourceID {
-            return DoubaoRecognitionRoute.streaming.hasSavedKey
-        }
-        return inheritedValue ?? true
     }
 
     private static func uniqueModeName(base: String, existing: [String]) -> String {
@@ -217,10 +202,7 @@ struct ModeConfigDraft {
         let fallback = snapshot.usableTranscriptionModels.first
         selectedTranscriptionModelName = fallback?.selectionKey
         if let fallback {
-            isRealtimeTranscriptionEnabled = Self.defaultRealtimeEnabled(
-                forModelName: fallback.name,
-                inheritedValue: TranscriptionRealtimeSupport.isAvailable(for: fallback)
-            )
+            isRealtimeTranscriptionEnabled = TranscriptionRealtimeSupport.isAvailable(for: fallback)
         }
     }
 

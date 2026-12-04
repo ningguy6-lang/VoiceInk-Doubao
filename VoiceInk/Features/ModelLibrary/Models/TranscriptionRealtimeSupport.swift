@@ -14,6 +14,10 @@ enum TranscriptionRealtimeSupport {
             return true
         }
 
+        if model.provider == .doubao, model.name == DoubaoProvider.seedASRStreamingModelName {
+            return true
+        }
+
         return CloudProviderRegistry.provider(for: model.provider)?.isStreamingOnly ?? false
     }
 

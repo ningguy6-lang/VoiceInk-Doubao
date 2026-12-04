@@ -242,11 +242,7 @@ struct ModeConfigFormView: View {
                     if let modelName = newModelName,
                         let model = warmupSnapshot.transcriptionModel(named: modelName)
                     {
-                        if model.name == DoubaoProvider.seedASRResourceID {
-                            draft.isRealtimeTranscriptionEnabled = DoubaoRecognitionRoute.streaming.hasSavedKey
-                        } else {
-                            draft.isRealtimeTranscriptionEnabled = TranscriptionRealtimeSupport.isAvailable(for: model)
-                        }
+                        draft.isRealtimeTranscriptionEnabled = TranscriptionRealtimeSupport.isAvailable(for: model)
                         draft.useCompatibleLanguage(for: model)
                     }
                 }
@@ -327,20 +323,6 @@ struct ModeConfigFormView: View {
                 .onChange(of: draft.isRealtimeTranscriptionEnabled) { _, _ in
                     draft.useCompatibleLanguage(for: model)
                 }
-
-            if model.name == DoubaoProvider.seedASRResourceID
-                && draft.isRealtimeTranscriptionEnabled
-                && !DoubaoRecognitionRoute.streaming.hasSavedKey
-            {
-                Text(
-                    DoubaoStreamingProvider.isKnownUnauthorizedForCurrentConfig()
-                        ? "当前豆包共用密钥暂无流式权限，录音时会自动直连高速文件识别；如需实时流式，请在「AI 模型 → Doubao」单独配置流式密钥。"
-                        : "未单独设置流式密钥时会尝试共用文件密钥；若无流式权限将自动切回文件识别。"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            }
         }
     }
 

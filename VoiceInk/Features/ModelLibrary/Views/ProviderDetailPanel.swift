@@ -32,7 +32,10 @@ struct ProviderDetailPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if descriptor.cloudProvider?.modelProvider == .doubao {
-                        DoubaoRecordingModePicker(hasFileKey: DoubaoRecognitionRoute.file.hasSavedKey)
+                        DoubaoRecordingModePicker(
+                            hasFileKey: DoubaoRecognitionRoute.file.hasSavedKey,
+                            hasStreamingKey: DoubaoRecognitionRoute.streaming.hasSavedKey
+                        )
                         keySection(for: .file)
                         keySection(for: .streaming)
                         doubaoOptionsSection

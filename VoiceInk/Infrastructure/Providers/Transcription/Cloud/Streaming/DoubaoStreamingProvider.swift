@@ -265,51 +265,6 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
     /// ~100 ms of 16 kHz 16-bit mono PCM (16,000 * 2 * 0.1 = 3,200 bytes).
     private static let targetChunkBytes = 3_200
 
-    /// In-memory session cache of `(resourceID, apiKey)` pairs rejected with HTTP 401/403 or auth errors,
-    /// avoiding repeated doomed WebSocket handshakes on every recording when file fallback is available.
-    private static let authCacheLock = NSLock()
-    private static var unauthorizedCredentialKeys: Set<String> = []
-
-    private static func authCacheKey(apiKey: String, resourceID: String) -> String {
-        "\(resourceID)\u{0}\(apiKey)"
-    }
-
-    static func isKnownUnauthorizedForCurrentConfig() -> Bool {
-        guard let rawKey = DoubaoRecognitionRoute.streaming.apiKey() else { return false }
-        let apiKey = DoubaoProvider.sanitizeAPIKey(rawKey)
-        guard !apiKey.isEmpty else { return false }
-        let cacheKey = authCacheKey(apiKey: apiKey, resourceID: DoubaoProvider.streamingResourceID)
-        return authCacheLock.withLock { unauthorizedCredentialKeys.contains(cacheKey) }
-    }
-
-    private static func markAuthorized(apiKey: String, resourceID: String) {
-        let cacheKey = authCacheKey(apiKey: apiKey, resourceID: resourceID)
-        authCacheLock.withLock { _ = unauthorizedCredentialKeys.remove(cacheKey) }
-    }
-
-    private static func markUnauthorized(apiKey: String, resourceID: String) {
-        let cacheKey = authCacheKey(apiKey: apiKey, resourceID: resourceID)
-        authCacheLock.withLock { _ = unauthorizedCredentialKeys.insert(cacheKey) }
-    }
-
-    private static func isAuthenticationFailure(error: Error, task: URLSessionWebSocketTask) -> Bool {
-        if let httpResponse = task.response as? HTTPURLResponse,
-            httpResponse.statusCode == 401 || httpResponse.statusCode == 403
-        {
-            return true
-        }
-        let desc = error.localizedDescription.lowercased()
-        return desc.contains("http 401")
-            || desc.contains("http 403")
-            || desc.contains("45000000")
-            || desc.contains("45000010")
-            || desc.contains("45000011")
-            || desc.contains("45000030")
-            || desc.contains("unauthorized")
-            || desc.contains("not granted")
-            || desc.contains("access denied")
-    }
-
     private let customVocabulary: [String]
     private let stateLock = NSLock()
 
@@ -378,25 +333,16 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
 
         do {
             try await task.send(.data(initFrame))
-            // Wait for the server's initial acknowledgement frame so auth/resource-id errors fail fast
-            // and trigger clean batch fallback instead of waiting until stop.
+            // Wait for the server's initial acknowledgement frame so auth/resource-id errors fail fast.
             let initialMessage = try await receiveWithTimeout(task: task, timeoutSeconds: 5)
             try handleServerMessage(initialMessage, isStartupHandshake: true)
-            Self.markAuthorized(apiKey: apiKey, resourceID: resourceID)
         } catch {
             let detailedError = Self.enrichConnectionError(error, from: task)
-            let isAuthFailure = Self.isAuthenticationFailure(error: detailedError, task: task)
             task.cancel(with: .goingAway, reason: nil)
             stateLock.withLock {
                 if self.webSocketTask === task {
                     self.webSocketTask = nil
                 }
-            }
-            if isAuthFailure {
-                Self.markUnauthorized(apiKey: apiKey, resourceID: resourceID)
-                Self.logger.warning(
-                    "Doubao streaming unauthorized for resource=\(resourceID, privacy: .public); caching fallback to batch file mode until key or resource changes"
-                )
             }
             Self.logger.error(
                 "Doubao streaming connect failed resource=\(resourceID, privacy: .public) error=\(detailedError.localizedDescription, privacy: .public)"
@@ -530,15 +476,9 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
             }
 
             try provider.handleServerMessage(response, isStartupHandshake: true)
-            markAuthorized(apiKey: apiKey, resourceID: resourceID)
             return (true, false, nil)
         } catch {
             let enriched = enrichConnectionError(error, from: task)
-            if isAuthenticationFailure(error: enriched, task: task) {
-                markUnauthorized(apiKey: apiKey, resourceID: resourceID)
-            } else {
-                markAuthorized(apiKey: apiKey, resourceID: resourceID)
-            }
             let hasHTTPResponse = (task.response as? HTTPURLResponse) != nil
             return (false, !hasHTTPResponse, enriched.localizedDescription)
         }

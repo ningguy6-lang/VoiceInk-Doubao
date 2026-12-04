@@ -141,14 +141,15 @@ final class StreamingTranscriptionSession: TranscriptionSession {
         let isUnified = model.provider == .fluidAudio
             && FluidAudioModelManager.isParakeetUnifiedModel(named: model.name)
         let requiresStreaming = CloudProviderRegistry.provider(for: model.provider)?.isStreamingOnly == true
-        let doubaoWithoutFileKey = model.provider == .doubao && !DoubaoRecognitionRoute.file.hasSavedKey
-        if isUnified || requiresStreaming || doubaoWithoutFileKey || model.provider == .elevenLabs {
+        let isDoubaoStreamingModel =
+            model.provider == .doubao && model.name == DoubaoProvider.seedASRStreamingModelName
+        if isUnified || requiresStreaming || isDoubaoStreamingModel || model.provider == .elevenLabs {
             // ElevenLabs must finish startup before its error can decide whether batch
             // fallback is allowed. The other paths require streaming to produce a result.
             await startupTask?.value
         }
         try checkCancellation()
-        if doubaoWithoutFileKey, let startupError {
+        if isDoubaoStreamingModel, let startupError {
             stopStreaming()
             throw startupError
         }
@@ -156,7 +157,7 @@ final class StreamingTranscriptionSession: TranscriptionSession {
             stopStreaming()
             throw error
         }
-        if !isUnified, !requiresStreaming, !streamingService.isActive {
+        if !isUnified, !requiresStreaming, !isDoubaoStreamingModel, !streamingService.isActive {
             streamingFailed = true
         }
 
@@ -179,7 +180,7 @@ final class StreamingTranscriptionSession: TranscriptionSession {
                 if isCancelled || Task.isCancelled || error is CancellationError {
                     throw CancellationError()
                 }
-                if doubaoWithoutFileKey {
+                if isDoubaoStreamingModel {
                     stopStreaming()
                     throw error
                 }
@@ -192,8 +193,8 @@ final class StreamingTranscriptionSession: TranscriptionSession {
 
         stopStreaming()
         try checkCancellation()
-        if doubaoWithoutFileKey {
-            throw StreamingTranscriptionError.serverError("豆包未返回完整的流式结果。可配置文件识别密钥以启用回退。")
+        if isDoubaoStreamingModel {
+            throw StreamingTranscriptionError.serverError("豆包实时流式未返回完整识别结果，请检查流式识别密钥、流式资源 ID 或网络连接。")
         }
 
         let fallbackStart = Date()
