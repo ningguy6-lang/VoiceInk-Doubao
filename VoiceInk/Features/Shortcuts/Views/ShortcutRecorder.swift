@@ -5,6 +5,9 @@ import SwiftUI
 struct ShortcutRecorder: View {
     let action: ShortcutAction
     let defaultShortcut: Shortcut?
+    let isCompact: Bool
+    let emptyTitle: LocalizedStringKey?
+    let showsClearButton: Bool
     let onShortcutChanged: () -> Void
 
     @StateObject private var recorder = ShortcutRecorderModel()
@@ -14,16 +17,22 @@ struct ShortcutRecorder: View {
     init(
         action: ShortcutAction,
         defaultShortcut: Shortcut? = nil,
+        isCompact: Bool = false,
+        emptyTitle: LocalizedStringKey? = nil,
+        showsClearButton: Bool = false,
         onShortcutChanged: @escaping () -> Void = {}
     ) {
         self.action = action
         self.defaultShortcut = defaultShortcut
+        self.isCompact = isCompact
+        self.emptyTitle = emptyTitle
+        self.showsClearButton = showsClearButton
         self.onShortcutChanged = onShortcutChanged
         _shortcut = State(initialValue: ShortcutStore.shortcut(for: action))
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: isCompact ? 3 : 5) {
             Button {
                 if recorder.isRecording {
                     recorder.cancel()
@@ -41,13 +50,28 @@ struct ShortcutRecorder: View {
             } label: {
                 ShortcutVisualization(
                     shortcut: displayedShortcut,
-                    isRecording: recorder.isRecording
+                    isRecording: recorder.isRecording,
+                    isCompact: isCompact,
+                    emptyTitle: emptyTitle
                 )
             }
             .buttonStyle(.plain)
             .accessibilityLabel(accessibilityLabel)
             .help(accessibilityLabel)
 
+            if showsClearButton && shortcut != nil && !recorder.isRecording {
+                Button {
+                    clearShortcutBeforeRecording()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: isCompact ? 11.5 : 13))
+                        .symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("清除快捷键")
+                .accessibilityLabel("清除快捷键")
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { notification in
             guard let changedAction = notification.object as? ShortcutAction, changedAction == action else { return }
@@ -96,6 +120,7 @@ struct ShortcutVisualization: View {
     let shortcut: Shortcut?
     let isRecording: Bool
     var isCompact = false
+    var emptyTitle: LocalizedStringKey? = nil
 
     var body: some View {
         HStack(spacing: 4) {
@@ -104,22 +129,27 @@ struct ShortcutVisualization: View {
                     ShortcutKeyCap(title: token, isRecording: isRecording, isCompact: isCompact)
                 }
             } else {
-                Text(isRecording ? LocalizedStringKey("Press shortcut") : LocalizedStringKey("Record"))
-                    .font(.system(size: 12, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .foregroundStyle(isRecording ? .primary : .secondary)
+                Text(
+                    isRecording
+                        ? LocalizedStringKey("请按键…")
+                        : (emptyTitle ?? LocalizedStringKey("Record"))
+                )
+                .font(.system(size: isCompact ? 11 : 12, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(isRecording ? .primary : .secondary)
+                .padding(.horizontal, isCompact ? 4 : 6)
             }
         }
         .padding(isCompact ? 2 : 4)
-        .frame(minWidth: shortcut == nil ? 104 : nil, minHeight: isCompact ? 20 : 26)
+        .frame(minWidth: shortcut == nil ? (isCompact ? 68 : 96) : nil, minHeight: isCompact ? 22 : 26)
         .fixedSize(horizontal: true, vertical: false)
         .background {
-            RoundedRectangle(cornerRadius: isCompact ? 5 : 6)
+            RoundedRectangle(cornerRadius: isCompact ? 6 : 6)
                 .fill(isRecording ? AppTheme.Accent.fill : AppTheme.Surface.control)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: isCompact ? 5 : 6)
+            RoundedRectangle(cornerRadius: isCompact ? 6 : 6)
                 .stroke(isRecording ? AppTheme.Accent.border : AppTheme.Border.subtle, lineWidth: 1)
         }
     }

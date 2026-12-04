@@ -126,7 +126,7 @@ final class TranscriptionDelivery {
         }
 
         guard let customCommand = item.output.customCommand,
-            let command = customCommand.trimmedCommand
+            customCommand.isConfigured
         else {
             notifyCustomCommandFailure(CustomCommandDeliveryError.commandNotConfigured)
             SoundManager.shared.playStopSound()
@@ -140,18 +140,22 @@ final class TranscriptionDelivery {
         await actions.dismiss()
 
         Task {
-            await runCustomCommand(command: command, commandText: commandText, finishAndSendKey: finishAndSendKey)
+            await runCustomCommand(customCommand: customCommand, commandText: commandText, finishAndSendKey: finishAndSendKey)
         }
     }
 
-    private func runCustomCommand(command: String, commandText: String, finishAndSendKey: FinishAndSendKey) async {
+    private func runCustomCommand(
+        customCommand: ModeCustomCommand,
+        commandText: String,
+        finishAndSendKey: FinishAndSendKey
+    ) async {
         let startTime = Date()
-        logger.notice("Custom command started")
+        logger.notice("Custom command started source=\(customCommand.sourceKind.rawValue, privacy: .public)")
 
         do {
             let result = try await CustomCommandDeliveryRunner.run(
-                command: command,
-                timeout: 10,
+                customCommand: customCommand,
+                timeout: 15,
                 context: CustomCommandDeliveryContext(transcript: commandText)
             )
 
@@ -193,6 +197,11 @@ final class TranscriptionDelivery {
         } else {
             logger.error("Custom command failed: \(message, privacy: .public)")
         }
+        NotificationManager.shared.showNotification(
+            title: message,
+            type: .error,
+            duration: 5.0
+        )
     }
 
     private static func formattedDuration(_ duration: TimeInterval) -> String {

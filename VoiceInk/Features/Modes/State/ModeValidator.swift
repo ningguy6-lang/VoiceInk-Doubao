@@ -7,6 +7,7 @@ enum ModeValidationError: Error, Identifiable {
     case missingEnhancementModel
     case missingAIProviderForWorkflow(String)
     case emptyCustomCommand
+    case missingScriptFile(String)
     case duplicateName(String)
     case duplicateAppTrigger(String, String)  // (app name, existing mode name)
     case duplicateWebsiteTrigger(String, String)  // (website, existing mode name)
@@ -18,6 +19,7 @@ enum ModeValidationError: Error, Identifiable {
         case .missingEnhancementModel: return "missingEnhancementModel"
         case .missingAIProviderForWorkflow: return "missingAIProviderForWorkflow"
         case .emptyCustomCommand: return "emptyCustomCommand"
+        case .missingScriptFile: return "missingScriptFile"
         case .duplicateName: return "duplicateName"
         case .duplicateAppTrigger: return "duplicateAppTrigger"
         case .duplicateWebsiteTrigger: return "duplicateWebsiteTrigger"
@@ -35,7 +37,9 @@ enum ModeValidationError: Error, Identifiable {
         case .missingAIProviderForWorkflow(let workflowTitle):
             return "「\(workflowTitle)」需要先在「AI 模型」页面连接通用大语言模型（如 DeepSeek、OpenAI、Gemini、Ollama 等）。"
         case .emptyCustomCommand:
-            return String(localized: "Custom command cannot be empty.")
+            return "请先选择本地脚本文件，或填写要执行的脚本代码。"
+        case .missingScriptFile(let path):
+            return "所选脚本文件不存在：\(path)"
         case .duplicateName(let name):
             return String(
                 format: String(localized: "A mode with the name '%@' already exists."),
@@ -101,10 +105,20 @@ struct ModeValidator {
             errors.append(.missingEnhancementModel)
         }
 
-        if config.outputMode == .customCommand,
-            config.customCommand?.trimmedCommand == nil
-        {
-            errors.append(.emptyCustomCommand)
+        if config.outputMode == .customCommand {
+            if let customCommand = config.customCommand, customCommand.isConfigured {
+                if customCommand.sourceKind == .scriptFile,
+                    let path = customCommand.trimmedScriptFilePath
+                {
+                    let expandedPath = NSString(string: path).expandingTildeInPath
+                    var isDir: ObjCBool = false
+                    if !FileManager.default.fileExists(atPath: expandedPath, isDirectory: &isDir) || isDir.boolValue {
+                        errors.append(.missingScriptFile(path))
+                    }
+                }
+            } else {
+                errors.append(.emptyCustomCommand)
+            }
         }
 
         let isDuplicateName = modeManager.configurations.contains { existingConfig in

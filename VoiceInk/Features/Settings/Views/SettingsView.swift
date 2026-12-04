@@ -15,6 +15,7 @@ struct SettingsView: View {
     @ObservedObject private var launchAtLoginManager = LaunchAtLoginManager.shared
     @ObservedObject private var mediaController = MediaController.shared
     @ObservedObject private var playbackController = PlaybackController.shared
+    @ObservedObject private var modeManager = ModeManager.shared
     @AppStorage(OnboardingSettings.completedV2Key) private var hasCompletedOnboardingV2 = true
     @AppStorage("restoreClipboardAfterPaste") private var restoreClipboardAfterPaste = true
     @AppStorage("clipboardRestoreDelay") private var clipboardRestoreDelay = 2.0
@@ -81,6 +82,72 @@ struct SettingsView: View {
                     Text("Shortcuts")
                     InfoTip("Supports keyboard combinations and mouse buttons.")
                 }
+            }
+
+            Section {
+                if modeManager.enabledConfigurations.isEmpty {
+                    Text("尚未启用任何后处理模式。")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(modeManager.enabledConfigurations) { mode in
+                        HStack(spacing: 10) {
+                            ModeIconView(icon: mode.icon, size: mode.icon.kind == .emoji ? 16 : 13)
+                                .frame(width: 24, height: 24)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(AppTheme.Surface.control)
+                                )
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(mode.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(1)
+
+                                    if mode.isDefault {
+                                        Text("默认")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                Capsule().fill(AppTheme.Surface.control)
+                                            )
+                                    }
+                                }
+
+                                Text(mode.postProcessingBadgeLabel(prompts: enhancementService.allPrompts))
+                                    .font(.caption)
+                                    .foregroundStyle(mode.workflowKind == .dictation ? Color.secondary : mode.workflowKind.tintColor)
+                                    .lineLimit(1)
+                            }
+
+                            Spacer(minLength: 8)
+
+                            ShortcutRecorder(
+                                action: .mode(mode.id),
+                                emptyTitle: "绑定快捷键",
+                                showsClearButton: true
+                            )
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                Button {
+                    ModeSetupNavigator.openModesSettings()
+                } label: {
+                    Label("新建或管理后处理模式…", systemImage: "slider.horizontal.3")
+                }
+            } header: {
+                HStack(spacing: 4) {
+                    Text("不同快捷键对应不同后处理")
+                    InfoTip("为每个模式绑定独立全局快捷键后，按下对应快捷键会直接录音并执行该模式的后处理（润色、翻译、问答、语音指令或本地脚本）。")
+                }
+            } footer: {
+                Text(
+                    "模式快捷键沿用主快捷键的录音手势（当前：\(recordingShortcutManager.primaryRecordingShortcutMode.displayName)），互不干扰默认听写。"
+                )
             }
 
             Section("Additional Shortcuts") {

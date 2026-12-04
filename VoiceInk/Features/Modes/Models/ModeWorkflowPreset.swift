@@ -86,23 +86,23 @@ enum ModeWorkflowKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .dictation: return "纯转写粘贴"
-        case .aiRewrite: return "AI 文本处理"
-        case .aiTranslate: return "自动翻译"
+        case .dictation: return "直接粘贴"
+        case .aiRewrite: return "AI 润色"
+        case .aiTranslate: return "AI 翻译"
         case .aiRespond: return "AI 问答"
         case .voiceCommand: return "语音指令"
-        case .customScript: return "本地脚本"
+        case .customScript: return "运行脚本"
         }
     }
 
     var subtitle: String {
         switch self {
-        case .dictation: return "原样粘贴，速度最快"
-        case .aiRewrite: return "润色、改写或邮件整理"
-        case .aiTranslate: return "自动转为指定目标语言"
+        case .dictation: return "原样粘贴，不经大模型"
+        case .aiRewrite: return "去除口头禅、改写与整理"
+        case .aiTranslate: return "转为指定语言后粘贴"
         case .aiRespond: return "悬浮窗回答并支持追问"
         case .voiceCommand: return "生成命令，确认后执行"
-        case .customScript: return "交由 Shell 脚本处理"
+        case .customScript: return "执行脚本文件或命令"
         }
     }
 
@@ -195,41 +195,41 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
 
     var defaultName: String {
         switch self {
-        case .translateToEnglish: return "自动翻译（英文）"
+        case .translateToEnglish: return "AI 翻译（英文）"
         case .voiceCommand: return "语音指令"
         case .aiAssistant: return "AI 问答"
         case .aiPolish: return "AI 润色"
-        case .customScript: return "本地脚本"
+        case .customScript: return "运行脚本"
         }
     }
 
     var menuTitle: String {
         switch self {
-        case .translateToEnglish: return "自动翻译（默认译为英文）"
+        case .translateToEnglish: return "AI 翻译（默认译为英文）"
         case .voiceCommand: return "语音指令（确认后执行 Shell / AppleScript）"
         case .aiAssistant: return "AI 问答（悬浮窗回答与追问）"
-        case .aiPolish: return "AI 文本处理（润色 / 改写 / 邮件）"
-        case .customScript: return "本地脚本（Shell 流水线）"
+        case .aiPolish: return "AI 润色（整理语气 / 改写 / 邮件）"
+        case .customScript: return "运行脚本（导入本地脚本文件或命令）"
         }
     }
 
     var cardTitle: String {
         switch self {
-        case .translateToEnglish: return "自动翻译"
+        case .translateToEnglish: return "AI 翻译"
         case .voiceCommand: return "语音指令"
         case .aiAssistant: return "AI 问答"
         case .aiPolish: return "AI 润色"
-        case .customScript: return "本地脚本"
+        case .customScript: return "运行脚本"
         }
     }
 
     var cardSubtitle: String {
         switch self {
-        case .translateToEnglish: return "说中文直接输出英文，支持多国目标语言切换"
-        case .voiceCommand: return "口语生成 macOS 命令，带风险检查与确认窗口"
-        case .aiAssistant: return "随时语音提问，结果直接留在浮窗中继续追问"
+        case .translateToEnglish: return "说中文直接输出英文，支持多国语言切换"
+        case .voiceCommand: return "口语生成 macOS 命令，带风险检查与确认弹窗"
+        case .aiAssistant: return "语音提问并在浮窗中连续追问"
         case .aiPolish: return "自动去除口头禅、整理段落与语气"
-        case .customScript: return "把识别内容自动传给自定义脚本或快捷指令"
+        case .customScript: return "直接选中本地脚本文件（.sh/.py/.scpt 等）执行"
         }
     }
 
@@ -283,16 +283,56 @@ enum QuickModeBlueprint: String, CaseIterable, Identifiable, Hashable {
         workflow.requiresAI
     }
 
-    var defaultCustomCommand: String {
+    var defaultCustomCommandSourceKind: CustomCommandSourceKind {
         switch self {
         case .customScript:
-            return CustomCommandTemplate.pasteAndPressTab.command
+            return .scriptFile
         default:
-            return ""
+            return .inlineScript
         }
     }
 
+    var defaultCustomCommand: String {
+        ""
+    }
+
     static var featuredCards: [QuickModeBlueprint] {
-        [.translateToEnglish, .voiceCommand, .aiAssistant]
+        [.aiPolish, .translateToEnglish, .customScript, .voiceCommand, .aiAssistant]
+    }
+}
+
+extension ModeConfig {
+    func postProcessingBadgeLabel(prompts: [CustomPrompt]) -> String {
+        switch workflowKind {
+        case .dictation:
+            return "直接粘贴"
+        case .aiTranslate:
+            let target = targetTranslationLanguage
+                .map(TranslationTargetLanguage.badgeName(for:))
+                ?? TranslationTargetLanguage.english.shortBadgeName
+            return "翻译 → \(target)"
+        case .voiceCommand:
+            return "语音指令"
+        case .aiRespond:
+            return "AI 问答"
+        case .customScript:
+            let prefix = isAIEnhancementEnabled ? "AI + 脚本" : "脚本"
+            if customCommand?.sourceKind == .scriptFile,
+                let fileName = customCommand?.scriptFileName
+            {
+                return "\(prefix) · \(fileName)"
+            }
+            return prefix
+        case .aiRewrite:
+            if selectedAIProvider == AIProvider.voiceInkRefine.rawValue {
+                return VoiceInkRefineService.providerName
+            }
+            if let promptId = selectedPrompt.flatMap(UUID.init(uuidString:)),
+                let prompt = prompts.first(where: { $0.id == promptId })
+            {
+                return "润色 · \(prompt.title)"
+            }
+            return "AI 润色"
+        }
     }
 }

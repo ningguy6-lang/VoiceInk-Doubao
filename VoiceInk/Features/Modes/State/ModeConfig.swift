@@ -30,16 +30,98 @@ enum ModeOutputMode: String, Codable, CaseIterable {
     }
 }
 
-struct ModeCustomCommand: Codable, Equatable {
-    var command: String
+enum CustomCommandSourceKind: String, Codable, CaseIterable, Identifiable {
+    case scriptFile
+    case inlineScript
 
-    init(command: String = "") {
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .scriptFile: return "脚本文件"
+        case .inlineScript: return "内联代码"
+        }
+    }
+}
+
+struct ModeCustomCommand: Codable, Equatable {
+    var sourceKind: CustomCommandSourceKind
+    var command: String
+    var scriptFilePath: String?
+    var scriptArguments: String?
+
+    enum CodingKeys: String, CodingKey {
+        case sourceKind
+        case command
+        case scriptFilePath
+        case scriptArguments
+    }
+
+    init(
+        sourceKind: CustomCommandSourceKind = .inlineScript,
+        command: String = "",
+        scriptFilePath: String? = nil,
+        scriptArguments: String? = nil
+    ) {
+        self.sourceKind = sourceKind
         self.command = command
+        self.scriptFilePath = scriptFilePath
+        self.scriptArguments = scriptArguments
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedPath = try container.decodeIfPresent(String.self, forKey: .scriptFilePath)
+        let decodedCommand = try container.decodeIfPresent(String.self, forKey: .command) ?? ""
+        let decodedArgs = try container.decodeIfPresent(String.self, forKey: .scriptArguments)
+        if let kind = try container.decodeIfPresent(CustomCommandSourceKind.self, forKey: .sourceKind) {
+            sourceKind = kind
+        } else if let path = decodedPath?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty {
+            sourceKind = .scriptFile
+        } else {
+            sourceKind = .inlineScript
+        }
+        command = decodedCommand
+        scriptFilePath = decodedPath
+        scriptArguments = decodedArgs
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(sourceKind, forKey: .sourceKind)
+        try container.encode(command, forKey: .command)
+        try container.encodeIfPresent(scriptFilePath, forKey: .scriptFilePath)
+        try container.encodeIfPresent(scriptArguments, forKey: .scriptArguments)
     }
 
     var trimmedCommand: String? {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var trimmedScriptFilePath: String? {
+        let trimmed = scriptFilePath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    var trimmedScriptArguments: String? {
+        let trimmed = scriptArguments?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    var isConfigured: Bool {
+        switch sourceKind {
+        case .scriptFile:
+            return trimmedScriptFilePath != nil
+        case .inlineScript:
+            return trimmedCommand != nil
+        }
+    }
+
+    var scriptFileName: String? {
+        guard let path = trimmedScriptFilePath else { return nil }
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty ? nil : name
     }
 }
 

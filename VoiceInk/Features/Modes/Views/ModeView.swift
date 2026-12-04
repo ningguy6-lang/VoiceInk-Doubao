@@ -177,7 +177,9 @@ struct ModeView: View {
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: geometry.size.height)
                             } else {
-                                VStack(alignment: .leading, spacing: 20) {
+                                VStack(alignment: .leading, spacing: 18) {
+                                    shortcutWorkflowBanner
+
                                     ModeConfigurationsGrid(
                                         modeManager: modeManager,
                                         onEditConfig: { config in
@@ -229,16 +231,41 @@ struct ModeView: View {
         }
     }
 
+    private var shortcutWorkflowBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "command")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(AppTheme.Accent.primary)
+
+            Text("每个模式都可独立绑定全局快捷键：按下不同快捷键，直接录音并执行对应的后处理（润色、翻译、指令或脚本）。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(AppTheme.Surface.control.opacity(0.65))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(AppTheme.Border.control.opacity(0.45), lineWidth: 0.75)
+        )
+    }
+
     private var quickWorkflowSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("快速添加智能工作流")
+                Text("快速添加后处理模式")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.secondary)
 
                 Spacer()
 
-                Text("点击一键创建并自定义快捷键")
+                Text("创建后可在卡片右侧直接绑定专属快捷键")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }

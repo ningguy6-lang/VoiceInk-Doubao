@@ -23,7 +23,10 @@ struct ModeConfigDraft {
     var targetTranslationLanguage: String?
     var outputMode: ModeOutputMode
     var autoSendKey: FinishAndSendKey
+    var customCommandSourceKind: CustomCommandSourceKind
     var customCommand: String
+    var customScriptFilePath: String
+    var customScriptArguments: String
     var isDefault: Bool
     var isTranscriptionFormattingExpanded: Bool
 
@@ -76,7 +79,10 @@ struct ModeConfigDraft {
             targetTranslationLanguage = nil
             outputMode = .paste
             autoSendKey = .none
+            customCommandSourceKind = .scriptFile
             customCommand = ""
+            customScriptFilePath = ""
+            customScriptArguments = ""
             isDefault = false
             isTranscriptionFormattingExpanded = false
             sourceConfig = nil
@@ -106,7 +112,10 @@ struct ModeConfigDraft {
             targetTranslationLanguage = blueprint.targetTranslationLanguage
             outputMode = blueprint.outputMode
             autoSendKey = .none
+            customCommandSourceKind = blueprint.defaultCustomCommandSourceKind
             customCommand = blueprint.defaultCustomCommand
+            customScriptFilePath = ""
+            customScriptArguments = ""
             isDefault = false
             isTranscriptionFormattingExpanded = false
             sourceConfig = nil
@@ -135,7 +144,10 @@ struct ModeConfigDraft {
             targetTranslationLanguage = latestConfig.targetTranslationLanguage
             outputMode = latestConfig.outputMode
             autoSendKey = latestConfig.autoSendKey
+            customCommandSourceKind = latestConfig.customCommand?.sourceKind ?? .scriptFile
             customCommand = latestConfig.customCommand?.command ?? ""
+            customScriptFilePath = latestConfig.customCommand?.scriptFilePath ?? ""
+            customScriptArguments = latestConfig.customCommand?.scriptArguments ?? ""
             isDefault = latestConfig.isDefault
             isTranscriptionFormattingExpanded = false
             sourceConfig = latestConfig
@@ -306,7 +318,14 @@ struct ModeConfigDraft {
     }
 
     private func makeCustomCommand() -> ModeCustomCommand? {
-        let command = ModeCustomCommand(command: customCommand)
-        return command.trimmedCommand == nil ? nil : command
+        let trimmedPath = customScriptFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedArgs = customScriptArguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = ModeCustomCommand(
+            sourceKind: customCommandSourceKind,
+            command: customCommand,
+            scriptFilePath: trimmedPath.isEmpty ? nil : trimmedPath,
+            scriptArguments: trimmedArgs.isEmpty ? nil : trimmedArgs
+        )
+        return command.isConfigured ? command : nil
     }
 }

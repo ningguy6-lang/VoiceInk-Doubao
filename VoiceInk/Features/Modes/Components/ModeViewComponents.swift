@@ -97,37 +97,6 @@ struct DefaultModeIndicator: View {
     }
 }
 
-private struct ModeShortcutIndicator: View {
-    let modeID: UUID
-    @State private var shortcut: Shortcut?
-
-    private var action: ShortcutAction {
-        .mode(modeID)
-    }
-
-    init(modeID: UUID) {
-        self.modeID = modeID
-        _shortcut = State(initialValue: ShortcutStore.shortcut(for: .mode(modeID)))
-    }
-
-    var body: some View {
-        Group {
-            if let shortcut {
-                ShortcutVisualization(shortcut: shortcut, isRecording: false, isCompact: true)
-                    .help("Mode shortcut: \(shortcut.displayString)")
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Mode shortcut: \(shortcut.displayString)")
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { notification in
-            guard let changedAction = notification.object as? ShortcutAction,
-                changedAction == action
-            else { return }
-            shortcut = ShortcutStore.shortcut(for: action)
-        }
-    }
-}
-
 struct ConfigurationRow: View {
     private struct TranscriptionModelMetadata {
         let label: String
@@ -145,13 +114,6 @@ struct ConfigurationRow: View {
     @State private var deletionCandidate: ModeConfig?
 
     private let maxAppIconsToShow = 5
-
-    private var selectedPrompt: CustomPrompt? {
-        guard let promptId = config.selectedPrompt,
-            let uuid = UUID(uuidString: promptId)
-        else { return nil }
-        return enhancementService.allPrompts.first { $0.id == uuid }
-    }
 
     private var transcriptionModelMetadata: TranscriptionModelMetadata {
         switch ModeRuntimeResolver.transcriptionModelResolution(
@@ -246,30 +208,12 @@ struct ConfigurationRow: View {
     }
 
     private var workflowBadgeTitle: String {
-        switch config.workflowKind {
-        case .dictation:
-            return ""
-        case .aiTranslate:
-            let target = config.targetTranslationLanguage
-                .map(TranslationTargetLanguage.badgeName(for:))
-                ?? TranslationTargetLanguage.english.shortBadgeName
-            return "翻译 → \(target)"
-        case .voiceCommand:
-            return "语音指令"
-        case .aiRespond:
-            return "AI 问答"
-        case .customScript:
-            return config.isAIEnhancementEnabled ? "AI + 脚本" : "本地脚本"
-        case .aiRewrite:
-            if config.selectedAIProvider == AIProvider.voiceInkRefine.rawValue {
-                return VoiceInkRefineService.providerName
-            }
-            return selectedPrompt?.title ?? "AI 处理"
-        }
+        config.postProcessingBadgeLabel(prompts: enhancementService.allPrompts)
     }
 
     private var workflowBadge: some View {
         let workflow = config.workflowKind
+        let isNeutral = workflow == .dictation
         return HStack(spacing: 4) {
             Image(systemName: workflow.iconName)
                 .font(.system(size: 10, weight: .semibold))
@@ -277,16 +221,19 @@ struct ConfigurationRow: View {
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
         }
-        .foregroundStyle(workflow.tintColor)
+        .foregroundStyle(isNeutral ? Color.secondary : workflow.tintColor)
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
         .background(
             Capsule()
-                .fill(workflow.tintColor.opacity(0.12))
+                .fill(isNeutral ? AppTheme.Surface.control : workflow.tintColor.opacity(0.12))
         )
         .overlay(
             Capsule()
-                .stroke(workflow.tintColor.opacity(0.32), lineWidth: 0.5)
+                .stroke(
+                    isNeutral ? AppTheme.Border.control : workflow.tintColor.opacity(0.32),
+                    lineWidth: 0.5
+                )
         )
     }
 
@@ -364,6 +311,13 @@ struct ConfigurationRow: View {
                 .onTapGesture {
                     onEditConfig(config)
                 }
+
+                ShortcutRecorder(
+                    action: .mode(config.id),
+                    isCompact: true,
+                    emptyTitle: "绑定快捷键",
+                    showsClearButton: true
+                )
 
                 if !config.isDefault {
                     Toggle(
@@ -458,9 +412,7 @@ struct ConfigurationRow: View {
                     )
                 }
 
-                if config.workflowKind != .dictation {
-                    workflowBadge
-                }
+                workflowBadge
 
                 if config.outputMode == .paste && config.autoSendKey.isEnabled {
                     HStack(spacing: 4) {
@@ -480,8 +432,6 @@ struct ConfigurationRow: View {
                             .stroke(AppTheme.Border.control, lineWidth: 0.5)
                     )
                 }
-
-                ModeShortcutIndicator(modeID: config.id)
 
                 Spacer()
 

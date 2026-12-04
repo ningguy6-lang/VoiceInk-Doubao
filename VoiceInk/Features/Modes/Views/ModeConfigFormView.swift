@@ -19,7 +19,6 @@ struct ModeConfigFormView: View {
     @State private var isShowingIconPicker = false
     @State private var isShowingDeleteConfirmation = false
     @State private var isShowingDefaultModeDeleteAlert = false
-    @State private var isContextAwarenessExpanded = false
     @State private var isAdvancedAIExpanded = false
 
     private var isDeletingDefaultMode: Bool {
@@ -123,7 +122,7 @@ struct ModeConfigFormView: View {
                 )
             }
 
-            TextField("Mode name", text: $draft.name)
+            TextField("模式名称", text: $draft.name)
                 .textFieldStyle(.plain)
                 .font(.system(size: 16, weight: .semibold))
                 .focused($isNameFieldFocused)
@@ -132,7 +131,7 @@ struct ModeConfigFormView: View {
 
             AppIconButton(
                 systemName: "xmark",
-                help: "Close",
+                help: "关闭",
                 size: 28,
                 iconSize: 14,
                 cornerRadius: AppTheme.Radius.control,
@@ -150,12 +149,13 @@ struct ModeConfigFormView: View {
                 websiteConfigs: $draft.websiteConfigs,
                 triggerGroups: $draft.triggerGroups,
                 triggerWords: $draft.triggerWords,
+                isDefault: $draft.isDefault,
+                allowsDefaultMode: draft.outputMode != .respond && draft.outputMode != .voiceCommand,
                 modeId: draft.id,
                 cleanURL: modeManager.cleanURL
             )
             transcriptionSection
             workflowSection
-            outputOptionsSection
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -204,17 +204,15 @@ struct ModeConfigFormView: View {
     // MARK: - Transcription Section
 
     private var transcriptionSection: some View {
-        Section("Transcription") {
+        Section("语音识别") {
             if warmupSnapshot.usableTranscriptionModels.isEmpty {
-                Text(
-                    "No transcription models available. Please connect to a cloud service or download a local model in the AI Models tab."
-                )
-                .foregroundColor(.secondary)
+                Text("暂无可用语音识别模型，请先在「AI 模型」中配置云端密钥或下载本地模型。")
+                    .foregroundColor(.secondary)
             } else {
                 let availableModels = warmupSnapshot.usableTranscriptionModels
                 let openRouterModels = availableModels.filter { $0.provider == .openRouter }
 
-                LabeledContent("Model") {
+                LabeledContent("识别模型") {
                     Menu {
                         ForEach(availableModels.filter { $0.provider != .openRouter }, id: \.selectionKey) { model in
                             transcriptionModelMenuItem(model)
@@ -232,7 +230,7 @@ struct ModeConfigFormView: View {
                             selectedTranscriptionModel
                                 .flatMap { model in availableModels.first { $0.selectionKey == model.selectionKey } }
                                 .map(\.displayName)
-                                ?? String(localized: "Unavailable")
+                                ?? "未配置"
                         )
                         .lineLimit(1)
                     }
@@ -254,15 +252,10 @@ struct ModeConfigFormView: View {
 
             zoomTextPolishingRow
 
-            ExpandableSettingsRow(
-                title: "Transcription Formatting",
-                isExpanded: $draft.isTranscriptionFormattingExpanded
-            ) {
-                Toggle(isOn: $draft.isTextFormattingEnabled) {
-                    HStack(spacing: 4) {
-                        Text("Paragraph breaks")
-                        InfoTip("Apply intelligent text formatting to break large block of text into paragraphs.")
-                    }
+            Toggle(isOn: $draft.isTextFormattingEnabled) {
+                HStack(spacing: 4) {
+                    Text("自动分段")
+                    InfoTip("自动将较长的识别文本拆分为自然段落。")
                 }
             }
         }
@@ -313,7 +306,7 @@ struct ModeConfigFormView: View {
         if let model = selectedTranscriptionModel,
             TranscriptionRealtimeSupport.isAvailable(for: model)
         {
-            Toggle("Real-time", isOn: $draft.isRealtimeTranscriptionEnabled)
+            Toggle("实时流式", isOn: $draft.isRealtimeTranscriptionEnabled)
                 .disabled(TranscriptionRealtimeSupport.isRequired(for: model))
                 .onAppear {
                     if TranscriptionRealtimeSupport.isRequired(for: model) {
@@ -338,7 +331,7 @@ struct ModeConfigFormView: View {
             )
 
             HStack(spacing: 8) {
-                Text("Language")
+                Text("识别语言")
 
                 Spacer(minLength: 12)
 
@@ -378,10 +371,10 @@ struct ModeConfigFormView: View {
         }
     }
 
-    // MARK: - Unified Workflow & AI Processing Section
+    // MARK: - Unified Post-Processing & Output Section
 
     private var workflowSection: some View {
-        Section("工作流与 AI 处理") {
+        Section("后处理与输出") {
             workflowSelectorGrid
 
             switch currentWorkflow {
@@ -389,35 +382,45 @@ struct ModeConfigFormView: View {
                 workflowInfoBanner(
                     icon: "bolt.fill",
                     tint: .secondary,
-                    text: "录音结束后直接将识别文字粘贴到当前光标位置，不经过大模型，响应最快。"
+                    text: "识别结束后直接原样粘贴到光标位置，不经大模型，速度最快。"
                 )
+                autoSendPicker
 
             case .aiRewrite:
                 aiRewritePresetRow
-                aiModelConfigurationRows(allowVoiceInkRefine: true, collapsePromptAndContext: false)
+                aiModelConfigurationRows(allowVoiceInkRefine: true, advancedTitle: "自定义提示词与上下文")
+                autoSendPicker
 
             case .aiTranslate:
                 translationLanguageRow
-                aiModelConfigurationRows(allowVoiceInkRefine: false, collapsePromptAndContext: true)
+                aiModelConfigurationRows(allowVoiceInkRefine: false, advancedTitle: "翻译提示词与上下文")
+                autoSendPicker
 
             case .aiRespond:
                 workflowInfoBanner(
                     icon: "bubble.left.and.bubble.right.fill",
                     tint: ModeWorkflowKind.aiRespond.tintColor,
-                    text: "识别完成后不自动粘贴，直接在悬浮窗展示 AI 回答，并支持连续语音追问。"
+                    text: "不自动粘贴，在悬浮窗展示 AI 回答，并支持继续按快捷键语音追问。"
                 )
-                aiModelConfigurationRows(allowVoiceInkRefine: false, collapsePromptAndContext: false)
+                aiModelConfigurationRows(allowVoiceInkRefine: false, advancedTitle: "问答提示词与上下文")
 
             case .voiceCommand:
                 workflowInfoBanner(
                     icon: "checkmark.shield.fill",
                     tint: ModeWorkflowKind.voiceCommand.tintColor,
-                    text: "AI 会把你的口语转成 macOS Shell / AppleScript，并先弹出带风险评估的确认窗口，你确认后才会本机执行。"
+                    text: "AI 将口语转为 macOS Shell / AppleScript，弹出带风险评估的确认窗口后再执行。"
                 )
-                aiModelConfigurationRows(allowVoiceInkRefine: false, collapsePromptAndContext: true)
+                aiModelConfigurationRows(allowVoiceInkRefine: false, advancedTitle: "指令提示词与上下文")
 
             case .customScript:
-                Toggle("先经 AI 处理后再交给脚本", isOn: $draft.isAIEnhancementEnabled)
+                ModeScriptEditorSection(
+                    sourceKind: $draft.customCommandSourceKind,
+                    inlineCommand: $draft.customCommand,
+                    scriptFilePath: $draft.customScriptFilePath,
+                    scriptArguments: $draft.customScriptArguments
+                )
+
+                Toggle("运行脚本前先经 AI 处理", isOn: $draft.isAIEnhancementEnabled)
                     .onChange(of: draft.isAIEnhancementEnabled) { _, enabled in
                         if enabled {
                             ensureAIProviderAndPrompt(requiresGeneralLLM: false, preferredPromptId: nil)
@@ -425,10 +428,8 @@ struct ModeConfigFormView: View {
                     }
 
                 if draft.isAIEnhancementEnabled {
-                    aiModelConfigurationRows(allowVoiceInkRefine: true, collapsePromptAndContext: true)
+                    aiModelConfigurationRows(allowVoiceInkRefine: true, advancedTitle: "预处理提示词与上下文")
                 }
-
-                customCommandControls
             }
         }
     }
@@ -611,7 +612,7 @@ struct ModeConfigFormView: View {
 
     private var aiRewritePresetRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("常用处理模板")
+            Text("处理风格")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
@@ -652,7 +653,7 @@ struct ModeConfigFormView: View {
     @ViewBuilder
     private func aiModelConfigurationRows(
         allowVoiceInkRefine: Bool,
-        collapsePromptAndContext: Bool
+        advancedTitle: LocalizedStringKey
     ) -> some View {
         let providerOptions = allowVoiceInkRefine ? allAIProviderOptions : generalLLMProviderOptions
 
@@ -669,7 +670,7 @@ struct ModeConfigFormView: View {
                 }
             )
 
-            Picker("AI Provider", selection: providerBinding) {
+            Picker("AI 服务商", selection: providerBinding) {
                 ForEach(providerOptions, id: \.self) { provider in
                     Text(provider.rawValue).tag(provider)
                 }
@@ -700,22 +701,16 @@ struct ModeConfigFormView: View {
                 aiModelPicker(for: provider)
 
                 if provider != .voiceInkRefine {
-                    if collapsePromptAndContext {
-                        ExpandableSettingsRow(
-                            title: currentWorkflow == .voiceCommand ? "指令提示词与上下文" : "提示词与上下文",
-                            isExpanded: $isAdvancedAIExpanded
-                        ) {
-                            VStack(alignment: .leading, spacing: 10) {
-                                promptPicker
-                                templatePromptResetButtonIfNeeded
-                                Divider().opacity(0.5)
-                                contextToggles
-                            }
+                    ExpandableSettingsRow(
+                        title: advancedTitle,
+                        isExpanded: $isAdvancedAIExpanded
+                    ) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            promptPicker
+                            templatePromptResetButtonIfNeeded
+                            Divider().opacity(0.5)
+                            contextToggles
                         }
-                    } else {
-                        promptPicker
-                        templatePromptResetButtonIfNeeded
-                        contextAwarenessRow
                     }
                 }
             }
@@ -791,15 +786,15 @@ struct ModeConfigFormView: View {
     @ViewBuilder
     private func aiModelPicker(for provider: AIProvider) -> some View {
         if provider == .localCLI {
-            LabeledContent("AI Model") {
-                Text("Default")
+            LabeledContent("AI 模型") {
+                Text("默认")
                     .foregroundColor(.secondary)
             }
             .onAppear {
                 draft.selectedAIModel = nil
             }
         } else if provider == .voiceInkRefine {
-            LabeledContent("AI Model") {
+            LabeledContent("AI 模型") {
                 Text(VoiceInkRefineService.modelName)
                     .foregroundColor(.secondary)
             }
@@ -809,17 +804,14 @@ struct ModeConfigFormView: View {
         } else {
             let models = aiModelOptions(for: provider)
             if models.isEmpty {
-                LabeledContent("AI Model") {
+                LabeledContent("AI 模型") {
                     HStack(spacing: 8) {
-                        Text(
-                            provider == .openRouter || provider == .deepSeek
-                                ? LocalizedStringKey("No models loaded") : LocalizedStringKey("No models available")
-                        )
-                        .foregroundColor(.secondary)
-                        .italic()
+                        Text(provider == .openRouter || provider == .deepSeek ? "未加载模型列表" : "无可用模型")
+                            .foregroundColor(.secondary)
+                            .italic()
 
                         if provider == .openRouter || provider == .deepSeek {
-                            Button("Refresh Models") {
+                            Button("刷新模型") {
                                 Task {
                                     if provider == .openRouter {
                                         await aiService.fetchOpenRouterModels()
@@ -828,7 +820,7 @@ struct ModeConfigFormView: View {
                                     }
                                 }
                             }
-                            .help("Refresh models")
+                            .help("刷新模型列表")
                         }
                     }
                 }
@@ -845,14 +837,14 @@ struct ModeConfigFormView: View {
 
                 if provider.supportsCustomModelID {
                     EnhancementModelPicker(
-                        title: "AI Model",
+                        title: "AI 模型",
                         provider: provider,
                         models: models,
                         savedCustomModelID: aiService.customModelID(for: provider),
                         draftModel: modelBinding
                     )
                 } else {
-                    Picker("AI Model", selection: modelBinding) {
+                    Picker("AI 模型", selection: modelBinding) {
                         ForEach(models, id: \.self) { model in
                             Text(model).tag(model)
                         }
@@ -860,7 +852,7 @@ struct ModeConfigFormView: View {
                 }
 
                 if provider == .openRouter || provider == .deepSeek {
-                    Button("Refresh Models") {
+                    Button("刷新模型") {
                         Task {
                             if provider == .openRouter {
                                 await aiService.fetchOpenRouterModels()
@@ -869,7 +861,7 @@ struct ModeConfigFormView: View {
                             }
                         }
                     }
-                    .help("Refresh models")
+                    .help("刷新模型列表")
                 }
             }
         }
@@ -891,12 +883,12 @@ struct ModeConfigFormView: View {
 
     private var promptPicker: some View {
         HStack(spacing: 8) {
-            Text("Prompt")
+            Text("提示词")
 
             Spacer(minLength: 12)
 
             if warmupSnapshot.prompts.isEmpty {
-                Text("No prompts available")
+                Text("暂无提示词")
                     .foregroundColor(.secondary)
                     .lineLimit(1)
             } else {
@@ -922,22 +914,11 @@ struct ModeConfigFormView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Edit prompt")
+                .help("编辑提示词")
             }
 
-            AddIconButton(helpText: "Add prompt") {
+            AddIconButton(helpText: "新建提示词") {
                 openPromptEditor(.add)
-            }
-        }
-    }
-
-    private var contextAwarenessRow: some View {
-        ExpandableSettingsRow(
-            title: "Context Awareness",
-            isExpanded: $isContextAwarenessExpanded
-        ) {
-            VStack(alignment: .leading, spacing: 10) {
-                contextToggles
             }
         }
     }
@@ -946,22 +927,22 @@ struct ModeConfigFormView: View {
         Group {
             Toggle(isOn: $draft.useSelectedTextContext) {
                 HStack(spacing: 4) {
-                    Text("Selected Text")
-                    InfoTip("Use selected text from the active app as context for this mode.")
+                    Text("读取选中文字")
+                    InfoTip("将当前应用中选中的文本作为 AI 上下文。")
                 }
             }
 
             Toggle(isOn: $draft.useClipboardContext) {
                 HStack(spacing: 4) {
-                    Text("Clipboard")
-                    InfoTip("Use clipboard text as context for this mode.")
+                    Text("读取剪贴板")
+                    InfoTip("将剪贴板内容作为 AI 上下文。")
                 }
             }
 
             Toggle(isOn: $draft.useScreenCapture) {
                 HStack(spacing: 4) {
-                    Text("Screen")
-                    InfoTip("Use text recognized from the active window as context for this mode.")
+                    Text("读取屏幕文字")
+                    InfoTip("通过 OCR 识别当前窗口文字作为 AI 上下文。")
                 }
             }
         }
@@ -977,90 +958,23 @@ struct ModeConfigFormView: View {
         draft.applyOutputInvariants()
     }
 
-    // MARK: - Output & Default Settings Section
-
-    private var outputOptionsSection: some View {
-        Section("输出与默认设置") {
-            if draft.outputMode != .respond && draft.outputMode != .voiceCommand {
-                Toggle(isOn: $draft.isDefault) {
-                    HStack(spacing: 6) {
-                        Text("Set as default")
-                        InfoTip("Default mode is used when no specific app or website matches are found.")
-                    }
-                }
-            } else {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "command")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 2)
-                    Text("可在顶部「触发条件」为此模式绑定专属快捷键或语音触发词，随时一键呼出而不影响默认听写模式。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+    private var autoSendPicker: some View {
+        Picker(selection: $draft.autoSendKey) {
+            ForEach(FinishAndSendKey.allCases, id: \.self) { key in
+                Text(key.displayName).tag(key)
             }
-
-            if draft.outputMode == .paste {
-                Picker(selection: $draft.autoSendKey) {
-                    ForEach(FinishAndSendKey.allCases, id: \.self) { key in
-                        Text(key.displayName).tag(key)
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("Auto Send")
-                        InfoTip(
-                            "Automatically presses a key combination after pasting text. Useful for chat applications or forms that use different send shortcuts."
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private var customCommandControls: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        } label: {
             HStack(spacing: 6) {
-                Text("Shell 脚本")
-                InfoTip(
-                    LocalizedStringKey(
-                        "Runs locally with your user permissions. The final transcript is sent on stdin and exposed as VOICEINK_TRANSCRIPT."
-                    ))
-                Spacer()
-                Menu {
-                    ForEach(CustomCommandTemplate.allCases) { template in
-                        Button(template.displayName) {
-                            draft.customCommand = template.command
-                        }
-                    }
-                } label: {
-                    Label("Template", systemImage: "doc.on.doc")
-                }
-                .menuStyle(.button)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                Text("粘贴后自动发送")
+                InfoTip("粘贴文本后自动按下指定按键（如回车），适合聊天框或命令行场景。")
             }
-
-            PlainCodeTextEditor(text: $draft.customCommand, fontSize: 12)
-                .frame(minHeight: 100, maxHeight: 150)
-                .background(AppTheme.Surface.control)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(AppTheme.Border.control.opacity(0.45), lineWidth: 1)
-                )
-
-            Text("脚本通过 stdin 和环境变量 $VOICEINK_TRANSCRIPT 接收最终文本，在本地直接执行。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var footer: some View {
         HStack {
             if case .edit = mode {
-                AppActionButton("Delete", kind: .destructive) {
+                AppActionButton("删除", kind: .destructive) {
                     if isDeletingDefaultMode {
                         isShowingDefaultModeDeleteAlert = true
                     } else {
@@ -1068,13 +982,13 @@ struct ModeConfigFormView: View {
                     }
                 }
             } else {
-                AppActionButton("Cancel") { onDismiss() }
+                AppActionButton("取消") { onDismiss() }
                     .keyboardShortcut(.escape, modifiers: [])
             }
 
             Spacer()
 
-            AppActionButton("Save Changes", kind: .primary, minWidth: 100) {
+            AppActionButton("保存", kind: .primary, minWidth: 100) {
                 onSave()
             }
             .disabled(!draft.canSave)
