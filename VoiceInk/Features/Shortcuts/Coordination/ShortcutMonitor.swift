@@ -81,14 +81,45 @@ final class ShortcutMonitor {
         }
     }
 
+    func startAsync(
+        shortcuts: [ShortcutAction: Shortcut],
+        interruptibleActions: Set<ShortcutAction> = [],
+        standaloneModifierActions: Set<ShortcutAction> = [],
+        reservedShortcuts: [Shortcut] = [],
+        onShortcutDown: @escaping ShortcutCallback,
+        onShortcutUp: @escaping ShortcutCallback,
+        onShortcutInterrupted: ShortcutCallback? = nil,
+        onStandaloneModifierChord: (@MainActor (ShortcutAction) -> Void)? = nil,
+        onMonitoringReset: (@MainActor (Set<ShortcutAction>) -> Void)? = nil,
+        onMissedRelease: (@MainActor (ShortcutAction) -> Void)? = nil,
+        reason: String = "refresh"
+    ) {
+        let worker = worker
+        tapThread.perform {
+            _ = worker.start(
+                shortcuts: shortcuts,
+                interruptibleActions: interruptibleActions,
+                standaloneModifierActions: standaloneModifierActions,
+                reservedShortcuts: reservedShortcuts,
+                onShortcutDown: onShortcutDown,
+                onShortcutUp: onShortcutUp,
+                onShortcutInterrupted: onShortcutInterrupted,
+                onStandaloneModifierChord: onStandaloneModifierChord,
+                onMonitoringReset: onMonitoringReset,
+                onMissedRelease: onMissedRelease,
+                reason: reason
+            )
+        }
+    }
+
     func updateStandaloneModifierActions(_ actions: Set<ShortcutAction>) {
         let worker = worker
-        tapThread.performAndWait { worker.updateStandaloneModifierActions(actions) }
+        tapThread.perform { worker.updateStandaloneModifierActions(actions) }
     }
 
     func resetShortcutStates(for actions: Set<ShortcutAction>) {
         let worker = worker
-        tapThread.performAndWait { worker.resetShortcutStates(for: actions) }
+        tapThread.perform { worker.resetShortcutStates(for: actions) }
     }
 
     func stop(reason: String = "stop") {
@@ -96,9 +127,14 @@ final class ShortcutMonitor {
         tapThread.performAndWait { worker.stop(reason: reason) }
     }
 
+    func stopAsync(reason: String = "stop") {
+        let worker = worker
+        tapThread.perform { worker.stop(reason: reason) }
+    }
+
     func recoverEventTap(reason: String = "health-check") {
         let worker = worker
-        tapThread.performAndWait { worker.recoverEventTap(reason: reason) }
+        tapThread.perform { worker.recoverEventTap(reason: reason) }
     }
 
     var diagnosticSummary: String {
@@ -184,7 +220,7 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
     private let dispatchValidity = OSAllocatedUnfairLock(initialState: DispatchSnapshot())
 
     private static let shortcutInterruptionWindow: TimeInterval = 1.0
-    private static let recoveryCheckInterval: TimeInterval = 10.0
+    private static let recoveryCheckInterval: TimeInterval = 60.0
 
     init(
         owner: String,
@@ -255,12 +291,12 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         } else {
             recoverEventTap(reason: reason)
         }
-        // Recover from missed tap-disable notifications.
+        // Recover from missed tap-disable notifications with generous tolerance so App Nap can coalesce timers.
         if recoveryTimer == nil {
             let timer = Timer(timeInterval: Self.recoveryCheckInterval, repeats: true) { [weak self] _ in
                 self?.recoverEventTap()
             }
-            timer.tolerance = 0.2
+            timer.tolerance = 10.0
             recoveryTimer = timer
             RunLoop.current.add(timer, forMode: .common)
         }
@@ -370,9 +406,9 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
 
     func recoverEventTap(reason: String = "health-check") {
         guard !shortcuts.isEmpty else { return }
-        observeEnvironment(reason: reason)
         let inputAllowed = observeInputPolicy()
         guard let eventTap, eventTap.isValid else {
+            observeEnvironment(reason: reason)
             if self.eventTap != nil {
                 lastTapIssue = "invalid"
                 ShortcutDiagnostics.warning("tap owner=\(owner) result=invalid reason=\(reason) pressed=\(pressedActionSummary)")
@@ -381,6 +417,7 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
             return
         }
         guard !eventTap.isEnabled else { return }
+        observeEnvironment(reason: reason)
         if reason == "health-check" { lastTapIssue = "disabled-at-health-check" }
         // Enable before checking held keys to avoid missing a release.
         eventTap.enable()
@@ -456,23 +493,39 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         let modifierFlags = NSEvent.ModifierFlags(rawValue: UInt(event.flags.rawValue))
         let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
         let inputAllowed = observeInputPolicy()
-        let relevantActions = shortcuts.filter { _, state in
+        var matchedActionNames: [String]?
+        for (action, state) in shortcuts {
+            let isRelevant: Bool
             switch state.shortcut.kind {
             case .key:
-                return (eventKind == .keyDown || eventKind == .keyUp) && state.shortcut.keyCode == inputCode
+                isRelevant = (eventKind == .keyDown || eventKind == .keyUp)
+                    && state.shortcut.keyCode == inputCode
                     && (state.isDown || ShortcutDiagnostics.shouldTraceKey(code: inputCode, flags: modifierFlags))
-            case .mouseButton: return (eventKind == .mouseDown || eventKind == .mouseUp) && state.shortcut.keyCode == inputCode
+            case .mouseButton:
+                isRelevant = (eventKind == .mouseDown || eventKind == .mouseUp)
+                    && state.shortcut.keyCode == inputCode
             case .modifierOnly:
-                return eventKind == .flagsChanged && (state.shortcut.keyCode == inputCode || state.shortcut.keyCode == UInt16.max)
+                isRelevant = eventKind == .flagsChanged
+                    && (state.shortcut.keyCode == inputCode || state.shortcut.keyCode == UInt16.max)
             }
-        }.keys.map(\.storageName).sorted().joined(separator: ",")
-        if !relevantActions.isEmpty, !isAutoRepeat {
-            ShortcutDiagnostics.notice("input owner=\(owner) generation=\(generation) event=\(eventKind) code=\(inputCode) flags=0x\(String(modifierFlags.rawValue, radix: 16)) repeat=false timestamp=\(event.timestamp) sourcePID=\(event.getIntegerValueField(.eventSourceUnixProcessID)) actions=\(relevantActions) pressed=\(pressedActionSummary) inputAllowed=\(inputAllowed) capture=\(ShortcutDiagnostics.captureSummary)")
+            if isRelevant {
+                if matchedActionNames == nil {
+                    matchedActionNames = [action.storageName]
+                } else {
+                    matchedActionNames?.append(action.storageName)
+                }
+            }
         }
-        guard inputAllowed else {
-            if !relevantActions.isEmpty {
-                ShortcutDiagnostics.notice("input owner=\(owner) result=ignored reason=session-input-policy actions=\(relevantActions)")
+        if let names = matchedActionNames {
+            let relevantActions = names.count == 1 ? names[0] : names.sorted().joined(separator: ",")
+            if !isAutoRepeat {
+                ShortcutDiagnostics.notice("input owner=\(owner) generation=\(generation) event=\(eventKind) code=\(inputCode) flags=0x\(String(modifierFlags.rawValue, radix: 16)) repeat=false timestamp=\(event.timestamp) sourcePID=\(event.getIntegerValueField(.eventSourceUnixProcessID)) actions=\(relevantActions) pressed=\(pressedActionSummary) inputAllowed=\(inputAllowed) capture=\(ShortcutDiagnostics.captureSummary)")
             }
+            if !inputAllowed {
+                ShortcutDiagnostics.notice("input owner=\(owner) result=ignored reason=session-input-policy actions=\(relevantActions)")
+                return false
+            }
+        } else if !inputAllowed {
             return false
         }
         return handleEvent(
@@ -1060,24 +1113,22 @@ private final class ShortcutMonitorWorker: @unchecked Sendable {
         let onMissedRelease = onMissedRelease
         lastMatchAt = queuedAt
         ShortcutDiagnostics.notice("match owner=\(owner) generation=\(generation) action=\(action.storageName) transition=\(transition) eventTime=\(String(format: "%.6f", eventTime)) recoveredMissedRelease=\(recoveredMissedRelease)")
-        DispatchQueue.main.async {
-            Task { @MainActor in
-                guard validity.withLock({ $0.generation == queuedGeneration && $0.revisions[action] == queuedRevision }) else {
-                    ShortcutDiagnostics.notice("dispatch owner=\(owner) action=\(action.storageName) transition=\(transition) result=dropped reason=monitor-restarted queuedGeneration=\(queuedGeneration)")
-                    return
-                }
-                guard allowsDispatch() else {
-                    ShortcutDiagnostics.notice("dispatch owner=\(owner) action=\(action.storageName) transition=\(transition) result=dropped reason=live-session-input-policy")
-                    return
-                }
-                let delay = ProcessInfo.processInfo.systemUptime - queuedAt
-                if delay >= 0.5 {
-                    ShortcutDiagnostics.warning("dispatch owner=\(owner) action=\(action.storageName) result=delayed seconds=\(String(format: "%.3f", delay))")
-                }
-                // Reset the gesture before delivering the recovered press.
-                if recoveredMissedRelease { onMissedRelease?(action) }
-                await callback?(action, eventTime)
+        Task { @MainActor in
+            guard validity.withLock({ $0.generation == queuedGeneration && $0.revisions[action] == queuedRevision }) else {
+                ShortcutDiagnostics.notice("dispatch owner=\(owner) action=\(action.storageName) transition=\(transition) result=dropped reason=monitor-restarted queuedGeneration=\(queuedGeneration)")
+                return
             }
+            guard allowsDispatch() else {
+                ShortcutDiagnostics.notice("dispatch owner=\(owner) action=\(action.storageName) transition=\(transition) result=dropped reason=live-session-input-policy")
+                return
+            }
+            let delay = ProcessInfo.processInfo.systemUptime - queuedAt
+            if delay >= 0.5 {
+                ShortcutDiagnostics.warning("dispatch owner=\(owner) action=\(action.storageName) result=delayed seconds=\(String(format: "%.3f", delay))")
+            }
+            // Reset the gesture before delivering the recovered press.
+            if recoveredMissedRelease { onMissedRelease?(action) }
+            await callback?(action, eventTime)
         }
     }
 

@@ -59,15 +59,24 @@ extension AudioDeviceManager {
         let internalMicrophoneBlockedByClosedLid = isClamshellClosed
             && preferredAvailableDevice.map(isInternalMicrophone) == true
 
-        var seen = Set<AudioDeviceID>()
-        let candidates = (preferredCandidates + fallbackRecordingDeviceIDs()).filter { deviceID in
-            guard deviceID != excludedDeviceID else { return false }
-            return seen.insert(deviceID).inserted
+        // Fast path: pick the first usable preferred device without enumerating fallbacks.
+        if let preferredUsable = preferredCandidates.first(where: {
+            $0 != excludedDeviceID && isDeviceUsableForRecording($0)
+        }) {
+            return RecordingDeviceResolution(
+                deviceID: preferredUsable,
+                internalMicrophoneBlockedByClosedLid: internalMicrophoneBlockedByClosedLid
+            )
         }
-        let resolvedDeviceID = candidates.first(where: isDeviceUsableForRecording)
+
+        var seen = Set(preferredCandidates)
+        let fallbackDeviceID = fallbackRecordingDeviceIDs().first { deviceID in
+            guard deviceID != excludedDeviceID, seen.insert(deviceID).inserted else { return false }
+            return isDeviceUsableForRecording(deviceID)
+        }
 
         return RecordingDeviceResolution(
-            deviceID: resolvedDeviceID,
+            deviceID: fallbackDeviceID,
             internalMicrophoneBlockedByClosedLid: internalMicrophoneBlockedByClosedLid
         )
     }
@@ -105,8 +114,17 @@ extension AudioDeviceManager {
     }
 
     private func fallbackRecordingDeviceIDs() -> [AudioDeviceID] {
-        let internalMicrophones = availableDevices.filter { isInternalMicrophone($0.id) }.map { $0.id }
-        let otherInputs = availableDevices.filter { !isInternalMicrophone($0.id) }.map { $0.id }
+        var internalMicrophones: [AudioDeviceID] = []
+        var otherInputs: [AudioDeviceID] = []
+        internalMicrophones.reserveCapacity(availableDevices.count)
+        otherInputs.reserveCapacity(availableDevices.count)
+        for device in availableDevices {
+            if isInternalMicrophone(device.id) {
+                internalMicrophones.append(device.id)
+            } else {
+                otherInputs.append(device.id)
+            }
+        }
         return isClamshellClosed ? otherInputs + internalMicrophones : internalMicrophones + otherInputs
     }
 

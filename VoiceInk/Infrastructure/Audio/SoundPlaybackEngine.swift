@@ -25,13 +25,23 @@ final class SoundPlaybackEngine: @unchecked Sendable {
         customStartURL: URL?,
         customStopURL: URL?
     ) {
+        // Prepare the start chime first in its own block so first-press `play(.start)` never waits behind stop/esc.
         queue.async { [weak self] in
             guard let self else { return }
-
             self.startSound = self.makePlayer(from: defaultStartURL, volume: 0.3)
+            if self.customStartSound?.isPlaying == true {
+                self.customStartSound?.stop()
+            }
+            self.customStartSound = self.makePlayer(from: customStartURL, volume: 1.0)
+        }
+        queue.async { [weak self] in
+            guard let self else { return }
             self.stopSound = self.makePlayer(from: defaultStopURL, volume: 0.3)
             self.escSound = self.makePlayer(from: defaultEscURL, volume: 0.2)
-            self.reloadCustomSoundsOnQueue(startURL: customStartURL, stopURL: customStopURL)
+            if self.customStopSound?.isPlaying == true {
+                self.customStopSound?.stop()
+            }
+            self.customStopSound = self.makePlayer(from: customStopURL, volume: 1.0)
         }
     }
 
@@ -79,7 +89,12 @@ final class SoundPlaybackEngine: @unchecked Sendable {
                 player = self.escSound
             }
 
-            player?.play()
+            guard let player else { return }
+            if player.isPlaying {
+                player.stop()
+            }
+            player.currentTime = 0
+            player.play()
         }
     }
 

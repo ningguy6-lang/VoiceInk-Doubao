@@ -12,14 +12,15 @@ class Recorder: NSObject, ObservableObject {
     private var lifecycleCancellable: AnyCancellable?
     var recordingDeviceChangeObserver: NSObjectProtocol?
     var recordingDeviceNotificationTask: Task<Void, Never>?
-    private let mediaController = MediaController.shared
-    private let playbackController = PlaybackController.shared
+    private var didTouchMediaController = false
+    private var didTouchPlaybackController = false
     /// Dedicated serial queue for hardware setup.
     let audioSetupQueue = DispatchQueue(label: "com.prakashjoshipax.voiceink.audioSetup", qos: .userInitiated)
     private let recordingAudioActionDelayNanoseconds: UInt64 = 220_000_000
     private var audioMuteTask: Task<Void, Never>?
     private var mediaPauseTask: Task<Void, Never>?
     private var audioRestorationTask: Task<Void, Never>?
+    private var prepareTask: Task<Void, Never>?
     private var playbackSessionID: UUID?
     private let smoothedLevels = OSAllocatedUnfairLock<(average: Float, peak: Float)>(initialState: (0, 0))
 
@@ -41,18 +42,34 @@ class Recorder: NSObject, ObservableObject {
 
     override init() {
         super.init()
+        if UserDefaults.standard.bool(forKey: "isPauseMediaEnabled") {
+            _ = PlaybackController.shared
+            didTouchPlaybackController = true
+        }
         lifecycleCancellable = LifecycleObserver.shared.publisher(
             for: [.audioDeviceChanged, .systemWillSleep, .systemDidWake]
-        ).sink { [weak self] _ in
+        ).sink { [weak self] event in
             Task { @MainActor in
-                self?.invalidatePreparedAudioUnit()
+                guard let self else { return }
+                self.invalidatePreparedAudioUnit()
+                switch event {
+                case .audioDeviceChanged:
+                    self.scheduleDeferredPrepare(delayNanoseconds: 150_000_000, reason: "device-changed")
+                case .systemDidWake:
+                    self.scheduleDeferredPrepare(delayNanoseconds: 400_000_000, reason: "system-wake")
+                default:
+                    break
+                }
             }
         }
         setupRecordingDeviceChangeObserver()
-        schedulePrepareForCurrentDevice(reason: "init")
+        scheduleDeferredPrepare(delayNanoseconds: 350_000_000, reason: "init")
     }
 
     func startRecording(toOutputFile url: URL) async throws {
+        prepareTask?.cancel()
+        prepareTask = nil
+
         var resolution = deviceManager.resolveCurrentRecordingDevice()
         if resolution.deviceID == nil {
             deviceManager.refreshAvailableDevicesSynchronously()
@@ -67,19 +84,31 @@ class Recorder: NSObject, ObservableObject {
 
         deviceManager.beginRecordingSetup(deviceID: deviceID)
 
-        let playbackSessionID = playbackController.beginRecordingSession()
+        let playbackSessionID: UUID
+        if UserDefaults.standard.bool(forKey: "isPauseMediaEnabled") || didTouchPlaybackController {
+            didTouchPlaybackController = true
+            playbackSessionID = PlaybackController.shared.beginRecordingSession()
+        } else {
+            playbackSessionID = UUID()
+        }
         self.playbackSessionID = playbackSessionID
-        mediaController.beginRecordingSession(sessionID: playbackSessionID)
+
+        if UserDefaults.standard.bool(forKey: "isSystemMuteEnabled") || didTouchMediaController {
+            didTouchMediaController = true
+            MediaController.shared.beginRecordingSession(sessionID: playbackSessionID)
+        }
         audioRestorationTask?.cancel()
         audioRestorationTask = nil
-        pauseMedia(sessionID: playbackSessionID)
-        muteSystemAudio(sessionID: playbackSessionID)
+        if UserDefaults.standard.bool(forKey: "isPauseMediaEnabled") {
+            pauseMedia(sessionID: playbackSessionID)
+        }
+        if UserDefaults.standard.bool(forKey: "isSystemMuteEnabled") {
+            muteSystemAudio(sessionID: playbackSessionID)
+        }
 
         let coreAudioRecorder = recorder ?? CoreAudioRecorder()
         coreAudioRecorder.onAudioChunk = onAudioChunk
         recorder = coreAudioRecorder
-
-        ScreenSleepPreventer.shared.startPreventingSleep()
 
         do {
             do {
@@ -128,6 +157,7 @@ class Recorder: NSObject, ObservableObject {
                 }
             }
 
+            ScreenSleepPreventer.shared.startPreventingSleep()
             deviceManager.recordingDidStart(deviceID: deviceID)
             showRecordingDeviceNotification(for: deviceID)
             resetAudioMeter()
@@ -166,11 +196,19 @@ class Recorder: NSObject, ObservableObject {
         resetAudioMeter()
 
         audioRestorationTask?.cancel()
-        audioRestorationTask = Task {
-            if let playbackSessionID {
-                await mediaController.unmuteSystemAudio(sessionID: playbackSessionID)
-                await playbackController.resumeMedia(sessionID: playbackSessionID)
+        let shouldRestoreMute = didTouchMediaController
+        let shouldRestorePlayback = didTouchPlaybackController
+        if let playbackSessionID, (shouldRestoreMute || shouldRestorePlayback) {
+            audioRestorationTask = Task {
+                if shouldRestoreMute {
+                    await MediaController.shared.unmuteSystemAudio(sessionID: playbackSessionID)
+                }
+                if shouldRestorePlayback {
+                    await PlaybackController.shared.resumeMedia(sessionID: playbackSessionID)
+                }
             }
+        } else {
+            audioRestorationTask = nil
         }
         ScreenSleepPreventer.shared.stopPreventingSleep()
         deviceManager.recordingDidStop()
@@ -182,15 +220,25 @@ class Recorder: NSObject, ObservableObject {
             guard let self else { return }
             try? await Task.sleep(nanoseconds: self.recordingAudioActionDelayNanoseconds)
             guard !Task.isCancelled else { return }
-            _ = self.mediaController.muteSystemAudio(sessionID: sessionID)
+            _ = await MediaController.shared.muteSystemAudio(sessionID: sessionID)
         }
     }
 
     private func pauseMedia(sessionID: UUID) {
         mediaPauseTask?.cancel()
-        mediaPauseTask = Task { [weak self] in
-            guard let self else { return }
-            await self.playbackController.pauseMedia(sessionID: sessionID)
+        mediaPauseTask = Task {
+            await PlaybackController.shared.pauseMedia(sessionID: sessionID)
+        }
+    }
+
+    private func scheduleDeferredPrepare(delayNanoseconds: UInt64, reason: String) {
+        prepareTask?.cancel()
+        prepareTask = Task { @MainActor [weak self] in
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            guard !Task.isCancelled, let self, !self.deviceManager.isRecordingActive else { return }
+            self.schedulePrepareForCurrentDevice(reason: reason)
         }
     }
 
@@ -202,6 +250,11 @@ class Recorder: NSObject, ObservableObject {
         let deviceID = deviceManager.getCurrentDevice()
         guard deviceID != 0 else {
             recorder?.teardown()
+            return
+        }
+
+        // Never pre-open Bluetooth mics while idle; AUHAL initialization triggers A2DP->HFP SCO switch.
+        guard !deviceManager.isBluetoothDevice(deviceID) else {
             return
         }
 
@@ -280,6 +333,7 @@ class Recorder: NSObject, ObservableObject {
     // MARK: - Cleanup
 
     deinit {
+        prepareTask?.cancel()
         recordingDeviceNotificationTask?.cancel()
         audioMuteTask?.cancel()
         mediaPauseTask?.cancel()

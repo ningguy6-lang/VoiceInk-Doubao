@@ -95,7 +95,7 @@ class BrowserURLService {
 
     private init() {}
 
-    func getCurrentURL(from browser: BrowserType) async throws -> String {
+    func getCurrentURL(from browser: BrowserType, assumeRunning: Bool = false) async throws -> String {
         guard let scriptURL = Bundle.main.url(forResource: browser.scriptName, withExtension: "scpt") else {
             logger.error("❌ AppleScript file not found: \(browser.scriptName, privacy: .public).scpt")
             throw BrowserURLError.scriptNotFound
@@ -103,8 +103,8 @@ class BrowserURLService {
 
         logger.debug("🔍 Attempting to execute AppleScript for \(browser.displayName, privacy: .public)")
 
-        // Check if browser is running
-        if !isRunning(browser) {
+        // Check if browser is running unless caller already confirmed it is frontmost.
+        if !assumeRunning && !isRunning(browser) {
             logger.error("❌ Browser not running: \(browser.displayName, privacy: .public)")
             throw BrowserURLError.browserNotRunning
         }
@@ -119,8 +119,7 @@ class BrowserURLService {
 
         do {
             logger.debug("▶️ Executing AppleScript for \(browser.displayName, privacy: .public)")
-            try task.run()
-            try await waitUntilExit(task, browser: browser)
+            try await runAndWaitForExit(task, browser: browser)
 
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             if let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) {
@@ -159,16 +158,62 @@ class BrowserURLService {
         }
     }
 
-    private func waitUntilExit(_ task: Process, browser: BrowserType) async throws {
-        let timeoutDate = Date().addingTimeInterval(scriptTimeout)
-        while task.isRunning {
-            if Date() >= timeoutDate {
-                task.terminate()
-                logger.error("❌ AppleScript timed out for \(browser.displayName, privacy: .public)")
-                throw BrowserURLError.executionTimedOut
-            }
+    private func runAndWaitForExit(_ task: Process, browser: BrowserType) async throws {
+        let state = OSAllocatedUnfairLock<CheckedContinuation<Void, Error>?>(initialState: nil)
+        let finished = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let timeoutNanoseconds = UInt64(scriptTimeout * 1_000_000_000)
 
-            try await Task.sleep(nanoseconds: 50_000_000)
+        let finishOnce: @Sendable (Result<Void, Error>) -> Void = { result in
+            let continuation = state.withLock { box -> CheckedContinuation<Void, Error>? in
+                let c = box
+                box = nil
+                return c
+            }
+            finished.withLock { $0 = true }
+            switch result {
+            case .success:
+                continuation?.resume()
+            case .failure(let error):
+                continuation?.resume(throwing: error)
+            }
+        }
+
+        task.terminationHandler = { _ in
+            finishOnce(.success(()))
+        }
+
+        let timeoutTask = Task { [logger] in
+            try? await Task.sleep(nanoseconds: timeoutNanoseconds)
+            guard !Task.isCancelled else { return }
+            let alreadyFinished = finished.withLock { $0 }
+            guard !alreadyFinished else { return }
+            if task.isRunning {
+                task.terminate()
+            }
+            logger.error("❌ AppleScript timed out for \(browser.displayName, privacy: .public)")
+            finishOnce(.failure(BrowserURLError.executionTimedOut))
+        }
+        defer { timeoutTask.cancel() }
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let alreadyFinished = finished.withLock { $0 }
+                if alreadyFinished {
+                    continuation.resume()
+                    return
+                }
+                state.withLock { $0 = continuation }
+                do {
+                    try task.run()
+                } catch {
+                    finishOnce(.failure(error))
+                }
+            }
+        } onCancel: {
+            if task.isRunning {
+                task.terminate()
+            }
+            finishOnce(.failure(CancellationError()))
         }
     }
 

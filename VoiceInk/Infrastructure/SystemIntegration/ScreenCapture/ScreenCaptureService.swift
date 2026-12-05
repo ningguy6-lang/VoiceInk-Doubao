@@ -45,14 +45,19 @@ class ScreenCaptureService: ObservableObject {
         }
 
         let currentPID = ProcessInfo.processInfo.processIdentifier
-        let focusedWindowHint = makeFocusedWindowHint(excluding: currentPID)
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
 
-        guard
-            let contextText = await Self.captureAndExtractWindowText(
+        let captureTask = Task.detached(priority: .utility) {
+            let focusedWindowHint = Self.makeFocusedWindowHint(
+                frontmostPID: frontmostPID,
+                excluding: currentPID
+            )
+            return await Self.captureAndExtractWindowText(
                 focusedWindowHint: focusedWindowHint,
                 currentPID: currentPID
             )
-        else {
+        }
+        guard let contextText = await captureTask.value else {
             return nil
         }
 
@@ -61,10 +66,11 @@ class ScreenCaptureService: ObservableObject {
         return contextText
     }
 
-    private func makeFocusedWindowHint(excluding currentPID: pid_t) -> FocusedWindowHint? {
-        guard let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-            frontmostPID != currentPID
-        else {
+    private nonisolated static func makeFocusedWindowHint(
+        frontmostPID: pid_t?,
+        excluding currentPID: pid_t
+    ) -> FocusedWindowHint? {
+        guard let frontmostPID, frontmostPID != currentPID else {
             return nil
         }
 
@@ -240,7 +246,7 @@ class ScreenCaptureService: ObservableObject {
         }
     }
 
-    private func copyAXElementAttribute(_ attribute: String, from element: AXUIElement) -> AXUIElement? {
+    private nonisolated static func copyAXElementAttribute(_ attribute: String, from element: AXUIElement) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
             let value,
@@ -252,7 +258,7 @@ class ScreenCaptureService: ObservableObject {
         return (value as! AXUIElement)
     }
 
-    private func copyStringAttribute(_ attribute: String, from element: AXUIElement) -> String? {
+    private nonisolated static func copyStringAttribute(_ attribute: String, from element: AXUIElement) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
             return nil
@@ -261,7 +267,7 @@ class ScreenCaptureService: ObservableObject {
         return value as? String
     }
 
-    private func copyCGPointAttribute(_ attribute: String, from element: AXUIElement) -> CGPoint? {
+    private nonisolated static func copyCGPointAttribute(_ attribute: String, from element: AXUIElement) -> CGPoint? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
             let value,
@@ -280,7 +286,7 @@ class ScreenCaptureService: ObservableObject {
         return point
     }
 
-    private func copyCGSizeAttribute(_ attribute: String, from element: AXUIElement) -> CGSize? {
+    private nonisolated static func copyCGSizeAttribute(_ attribute: String, from element: AXUIElement) -> CGSize? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
             let value,

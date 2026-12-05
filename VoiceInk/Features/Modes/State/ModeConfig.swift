@@ -932,16 +932,25 @@ class ModeManager: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    var hasEnabledURLTriggers: Bool {
+        configurations.contains { $0.isEnabled && !$0.allURLConfigs.isEmpty }
+    }
+
     func setActiveConfiguration(_ config: ModeConfig?) {
+        let resolvedConfig: ModeConfig?
         if let config,
             let latestConfig = configurations.first(where: { $0.id == config.id })
         {
-            activeConfiguration = latestConfig
+            resolvedConfig = latestConfig
         } else {
-            activeConfiguration = config
+            resolvedConfig = config
         }
-        UserDefaults.standard.set(config?.id.uuidString, forKey: activeConfigIdKey)
-        self.objectWillChange.send()
+        let targetID = resolvedConfig?.id.uuidString
+        if activeConfiguration == resolvedConfig && UserDefaults.standard.string(forKey: activeConfigIdKey) == targetID {
+            return
+        }
+        activeConfiguration = resolvedConfig
+        UserDefaults.standard.set(targetID, forKey: activeConfigIdKey)
     }
 
     func updateCurrentEffectiveConfiguration(_ update: (inout ModeConfig) -> Void) {

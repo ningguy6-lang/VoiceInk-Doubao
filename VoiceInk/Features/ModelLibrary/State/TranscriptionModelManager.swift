@@ -63,6 +63,27 @@ class TranscriptionModelManager: ObservableObject {
 
     // MARK: - Computed: usable models
 
+    /// O(1) single-model usability check for the recording hot path — avoids scanning all ~40+ models and Keychain entries.
+    func isModelUsable(_ model: any TranscriptionModel) -> Bool {
+        switch model.provider {
+        case .whisper:
+            return whisperModelManager?.availableModels.contains(where: { $0.name == model.name }) ?? false
+        case .fluidAudio:
+            return fluidAudioModelManager?.isFluidAudioModelDownloaded(named: model.name) ?? false
+        case .transcribeCpp:
+            return transcribeCppModelManager.isModelDownloaded(named: model.name)
+        case .nativeApple:
+            if #available(macOS 26, *) { return true } else { return false }
+        case .custom:
+            return true
+        default:
+            if let cloudProvider = CloudProviderRegistry.provider(for: model.provider) {
+                return cloudProvider.hasConfiguredKey(for: model.name)
+            }
+            return false
+        }
+    }
+
     var usableModels: [any TranscriptionModel] {
         let keyVersion = APIKeyManager.shared.mutationVersion
         let whisperCount = whisperModelManager?.availableModels.count ?? 0
@@ -75,23 +96,10 @@ class TranscriptionModelManager: ObservableObject {
 
         let downloadedWhisperNames = Set((whisperModelManager?.availableModels ?? []).map(\.name))
         let computed = allAvailableModels.filter { model in
-            switch model.provider {
-            case .whisper:
+            if model.provider == .whisper {
                 return downloadedWhisperNames.contains(model.name)
-            case .fluidAudio:
-                return fluidAudioModelManager?.isFluidAudioModelDownloaded(named: model.name) ?? false
-            case .transcribeCpp:
-                return transcribeCppModelManager.isModelDownloaded(named: model.name)
-            case .nativeApple:
-                if #available(macOS 26, *) { return true } else { return false }
-            case .custom:
-                return true
-            default:
-                if let cloudProvider = CloudProviderRegistry.provider(for: model.provider) {
-                    return cloudProvider.hasConfiguredKey(for: model.name)
-                }
-                return false
             }
+            return isModelUsable(model)
         }
 
         cachedUsableModels = computed

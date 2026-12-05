@@ -54,18 +54,16 @@ final class MiniRecorderPanel: NSPanel {
     }
 
     @discardableResult
-    func show(on screen: NSScreen? = nil) -> Bool {
-        guard let metrics = MiniRecorderPanel.calculateWindowMetrics(screen: screen) else {
+    func show(on screen: NSScreen? = nil, precomputedFrame: NSRect? = nil) -> Bool {
+        guard let metrics = precomputedFrame ?? MiniRecorderPanel.calculateWindowMetrics(screen: screen) else {
             logger.error("Mini panel show skipped: no screen available")
             return false
         }
 
-        setFrame(metrics, display: true)
+        if frame != metrics {
+            setFrame(metrics, display: false)
+        }
         orderFrontRegardless()
-
-        logger.notice(
-            "Mini panel frame=\(NSStringFromRect(self.frame), privacy: .public) screens=\(NSScreen.screens.count, privacy: .public) onActiveSpace=\(self.isOnActiveSpace, privacy: .public)"
-        )
         return true
     }
 

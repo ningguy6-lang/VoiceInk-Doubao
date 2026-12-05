@@ -284,227 +284,287 @@ class VoiceInkEngine: NSObject, ObservableObject {
             activeRecordingStartID = startID
             recordingState = .starting
 
-            requestRecordPermission { [self] granted in
-                if granted {
-                    Task { @MainActor [self] in
-                        guard self.activeRecordingStartID == startID, !self.shouldCancelRecording else { return }
-                        guard await self.passesRecordingPreflight(),
-                            self.activeRecordingStartID == startID,
-                            !self.shouldCancelRecording
-                        else {
-                            return
-                        }
-                        guard self.recorderUIManager?.isRecorderPanelVisible ?? false else {
-                            await self.cancelRecording()
-                            return
-                        }
-                        let activeModeTask = ActiveWindowService.shared.beginApplyingConfiguration(modeId: modeId) {
-                            [weak self] in
-                            guard let self else { return false }
-                            return self.activeRecordingStartID == startID && !self.shouldCancelRecording
-                        }
+            Task { @MainActor [self] in
+                guard self.activeRecordingStartID == startID, !self.shouldCancelRecording else { return }
+                guard await self.passesRecordingPreflight(),
+                    self.activeRecordingStartID == startID,
+                    !self.shouldCancelRecording
+                else {
+                    return
+                }
+                guard self.recorderUIManager?.isRecorderPanelVisible ?? false else {
+                    await self.cancelRecording()
+                    return
+                }
+                let activeModeTask = ActiveWindowService.shared.beginApplyingConfiguration(modeId: modeId) {
+                    [weak self] in
+                    guard let self else { return false }
+                    return self.activeRecordingStartID == startID && !self.shouldCancelRecording
+                }
 
-                        do {
-                            let realtimeAudioGate = RealtimeAudioChunkGate()
-                            self.recorder.onAudioChunk = realtimeAudioGate.receive
+                // Speculatively open the realtime streaming session in parallel with AUHAL start
+                // whenever no website URL trigger can change the transcription model.
+                let canSpeculativelyConnect = modeId != nil || !ModeManager.shared.hasEnabledURLTriggers
+                var speculativeSession: TranscriptionSession?
+                var speculativeConfig: TranscriptionRuntimeConfiguration?
+                var speculativePrepareTask: Task<((Data) -> Void)?, Error>?
 
-                            try await self.recorder.startRecording(toOutputFile: permanentURL)
+                let realtimeAudioGate = RealtimeAudioChunkGate()
+                self.recorder.onAudioChunk = realtimeAudioGate.receive
 
-                            guard self.activeRecordingStartID == startID,
-                                self.recorderUIManager?.isRecorderPanelVisible ?? false,
-                                !self.shouldCancelRecording
-                            else {
-                                ShortcutDiagnostics.notice("recording-start result=aborted startID=\(startID) currentStart=\(self.activeRecordingStartID == startID) visible=\(self.recorderUIManager?.isRecorderPanelVisible ?? false) cancelled=\(self.shouldCancelRecording)")
-                                activeModeTask.cancel()
-                                let shouldKeepRecordingFile = self.shouldCancelRecording
-                                if self.activeRecordingStartID == startID {
-                                    await self.recorder.stopRecording()
-                                    if !shouldKeepRecordingFile {
-                                        self.recordedFile = nil
-                                    }
-                                    self.recordingState = .idle
-                                    self.activeRecordingStartID = nil
-                                }
-                                return
-                            }
-
-                            self.recordingState = .recording
-                            // Preserve the clipboard before awaiting mode resolution
-                            // or any later selected-text Copy operation.
-                            let clipboardText = SelectedTextService.captureClipboardText()
-
-                            // Only retire the previous paste session once recording
-                            // has actually started. Preflight/permission failures
-                            // must leave it available for Auto Learn capture.
-                            if AutoLearnSettings.isEnabled {
-                                await AutoLearnService.shared.recordingDidStart()
-                            }
-
-                            await activeModeTask.value
-
-                            guard self.recordingState == .recording,
-                                self.activeRecordingStartID == startID,
-                                !self.shouldCancelRecording
-                            else {
-                                return
-                            }
-
-                            let modelResolution = ModeRuntimeResolver.transcriptionModelResolution(
-                                transcriptionModelManager: self.transcriptionModelManager
-                            )
-                            guard
-                                let transcriptionConfiguration = ModeRuntimeResolver.transcriptionConfiguration(
-                                    from: modelResolution
-                                )
-                            else {
-                                let failure = self.recordingModelFailure(for: modelResolution)
-                                NotificationManager.shared.showNotification(
-                                    title: failure.title,
-                                    type: .error,
-                                    duration: 7.0,
-                                    actionButton: (failure.actionLabel, failure.action)
-                                )
-                                await self.recorder.stopRecording()
-                                try? FileManager.default.removeItem(at: permanentURL)
-                                self.recordedFile = nil
-                                self.recordingState = .idle
-                                self.activeRecordingStartID = nil
-                                self.clearActiveRecordingContext()
-                                await self.cleanupResources()
-                                await self.recorderUIManager?.dismissRecorderPanel()
-                                return
-                            }
-
-                            self.startRecordingContextCapture(
-                                language: transcriptionConfiguration.language,
-                                clipboardText: clipboardText
-                            )
-
-                            if self.serviceRegistry.shouldUseRealtimeTranscription(for: transcriptionConfiguration),
-                                let contextStore = self.activeRecordingContextStore
-                            {
-                                let session = self.serviceRegistry.createSession(
-                                    for: transcriptionConfiguration,
-                                    onPartialTranscript: { [weak self] partial in
-                                        Task { @MainActor in
-                                            guard let self,
-                                                self.activeRecordingStartID == startID,
-                                                self.recordingState == .recording
-                                            else {
-                                                return
-                                            }
-                                            self.partialTranscript = partial
-                                        }
-                                    }
-                                )
-                                self.currentSession = session
-                                self.currentSessionTranscriptionConfiguration = transcriptionConfiguration
-                                let realCallback = try await session.prepare(
-                                    configuration: transcriptionConfiguration,
-                                    vocabulary: contextStore.vocabularyPreparation.current
-                                )
-
-                                if let realCallback {
-                                    let droppedStartupChunks = realtimeAudioGate.activate(realCallback)
-                                    if droppedStartupChunks > 0 {
-                                        self.logger.warning(
-                                            "Realtime startup audio gate dropped \(droppedStartupChunks, privacy: .public) chunks before streaming became active"
-                                        )
-                                    }
-                                } else {
-                                    _ = realtimeAudioGate.reset()
-                                    self.recorder.onAudioChunk = nil
-                                }
-                            } else {
-                                self.currentSession = nil
-                                self.currentSessionTranscriptionConfiguration = nil
-                                self.recorder.onAudioChunk = nil
-                                _ = realtimeAudioGate.reset()
-                            }
-
-                            self.scheduleVoiceInkRefinePreparation(for: startID)
-
-                            Task { @MainActor [weak self] in
-                                guard let self else { return }
-
-                                let currentModel = ModeRuntimeResolver.transcriptionConfiguration(
-                                    transcriptionModelManager: self.transcriptionModelManager
-                                )?.model
-
-                                if let model = currentModel,
-                                    model.provider == .whisper
-                                {
-                                    if let localWhisperModel = self.whisperModelManager.availableModels.first(where: {
-                                        $0.name == model.name
-                                    }),
-                                        self.whisperModelManager.whisperContext == nil
-                                    {
-                                        do {
-                                            try await self.whisperModelManager.loadModel(localWhisperModel)
-                                        } catch {
-                                            self.logger.error("❌ Model loading failed: \(error, privacy: .public)")
-                                        }
-                                    }
-                                } else if let fluidAudioModel = currentModel as? FluidAudioModel {
-                                    // Unified streaming does not need the offline encoder.
-                                    if transcriptionConfiguration.isRealtimeEnabled,
-                                        FluidAudioModelManager.isParakeetUnifiedModel(named: fluidAudioModel.name)
-                                    {
+                if canSpeculativelyConnect,
+                    let quickConfig = ModeRuntimeResolver.transcriptionConfiguration(
+                        transcriptionModelManager: self.transcriptionModelManager
+                    ),
+                    self.serviceRegistry.shouldUseRealtimeTranscription(for: quickConfig)
+                {
+                    let clipboardText = SelectedTextService.captureClipboardText()
+                    self.startRecordingContextCapture(
+                        language: quickConfig.language,
+                        clipboardText: clipboardText
+                    )
+                    if let contextStore = self.activeRecordingContextStore {
+                        let session = self.serviceRegistry.createSession(
+                            for: quickConfig,
+                            onPartialTranscript: { [weak self] partial in
+                                Task { @MainActor in
+                                    guard let self,
+                                        self.activeRecordingStartID == startID,
+                                        self.recordingState == .recording
+                                    else {
                                         return
                                     }
-                                    try? await self.serviceRegistry.fluidAudioTranscriptionService.loadModel(
-                                        for: fluidAudioModel)
-                                } else if let transcribeCppModel = currentModel as? TranscribeCppModel {
-                                    try? await self.serviceRegistry.transcribeCppTranscriptionService.loadModel(
-                                        for: transcribeCppModel)
+                                    self.partialTranscript = partial
                                 }
+                            }
+                        )
+                        speculativeSession = session
+                        speculativeConfig = quickConfig
+                        self.currentSession = session
+                        self.currentSessionTranscriptionConfiguration = quickConfig
+                        let initialVocabulary = contextStore.vocabularyPreparation.current
+                        speculativePrepareTask = Task { @MainActor in
+                            try await session.prepare(
+                                configuration: quickConfig,
+                                vocabulary: initialVocabulary
+                            )
+                        }
+                    }
+                }
 
-                            }
+                do {
+                    try await self.recorder.startRecording(toOutputFile: permanentURL)
 
-                        } catch {
-                            activeModeTask.cancel()
-                            self.logger.error("Recording failed to start: \(error, privacy: .public)")
-                            let audioFailure = self.recordingAudioFailure(for: error)
-                            if audioFailure == nil {
-                                await self.recorder.stopRecording()
+                    guard self.activeRecordingStartID == startID,
+                        self.recorderUIManager?.isRecorderPanelVisible ?? false,
+                        !self.shouldCancelRecording
+                    else {
+                        ShortcutDiagnostics.notice("recording-start result=aborted startID=\(startID) currentStart=\(self.activeRecordingStartID == startID) visible=\(self.recorderUIManager?.isRecorderPanelVisible ?? false) cancelled=\(self.shouldCancelRecording)")
+                        activeModeTask.cancel()
+                        speculativePrepareTask?.cancel()
+                        speculativeSession?.cancel()
+                        let shouldKeepRecordingFile = self.shouldCancelRecording
+                        if self.activeRecordingStartID == startID {
+                            await self.recorder.stopRecording()
+                            if !shouldKeepRecordingFile {
+                                self.recordedFile = nil
                             }
-                            self.cancelCurrentSession()
-                            if let recordedFile = self.recordedFile {
-                                try? FileManager.default.removeItem(at: recordedFile)
-                            }
+                            self.currentSession = nil
+                            self.currentSessionTranscriptionConfiguration = nil
+                            self.clearActiveRecordingContext()
                             self.recordingState = .idle
+                            self.activeRecordingStartID = nil
+                        }
+                        return
+                    }
+
+                    self.recordingState = .recording
+
+                    // Retire any prior Auto Learn paste session asynchronously so it never blocks streaming connect.
+                    if AutoLearnSettings.isEnabled {
+                        Task {
+                            await AutoLearnService.shared.recordingDidStart()
+                        }
+                    }
+
+                    await activeModeTask.value
+
+                    guard self.recordingState == .recording,
+                        self.activeRecordingStartID == startID,
+                        !self.shouldCancelRecording
+                    else {
+                        speculativePrepareTask?.cancel()
+                        speculativeSession?.cancel()
+                        return
+                    }
+
+                    let transcriptionConfiguration: TranscriptionRuntimeConfiguration
+                    if let speculativeConfig {
+                        transcriptionConfiguration = speculativeConfig
+                    } else {
+                        let modelResolution = ModeRuntimeResolver.transcriptionModelResolution(
+                            transcriptionModelManager: self.transcriptionModelManager
+                        )
+                        guard
+                            let resolved = ModeRuntimeResolver.transcriptionConfiguration(
+                                from: modelResolution
+                            )
+                        else {
+                            let failure = self.recordingModelFailure(for: modelResolution)
+                            NotificationManager.shared.showNotification(
+                                title: failure.title,
+                                type: .error,
+                                duration: 7.0,
+                                actionButton: (failure.actionLabel, failure.action)
+                            )
+                            await self.recorder.stopRecording()
+                            try? FileManager.default.removeItem(at: permanentURL)
                             self.recordedFile = nil
+                            self.recordingState = .idle
                             self.activeRecordingStartID = nil
                             self.clearActiveRecordingContext()
                             await self.cleanupResources()
-                            if let failure = audioFailure {
-                                NotificationManager.shared.showNotification(
-                                    title: failure.title,
-                                    type: .error,
-                                    duration: 7.0,
-                                    actionButton: (failure.actionLabel, failure.action)
-                                )
-                            } else {
-                                NotificationManager.shared.showNotification(
-                                    title: String(localized: "Recording failed to start"), type: .error)
-                            }
                             await self.recorderUIManager?.dismissRecorderPanel()
+                            return
+                        }
+                        transcriptionConfiguration = resolved
+                    }
+
+                    if self.activeRecordingContextStore == nil {
+                        let clipboardText = SelectedTextService.captureClipboardText()
+                        self.startRecordingContextCapture(
+                            language: transcriptionConfiguration.language,
+                            clipboardText: clipboardText
+                        )
+                    }
+
+                    if let speculativePrepareTask {
+                        let realCallback = try await speculativePrepareTask.value
+                        guard self.recordingState == .recording,
+                            self.activeRecordingStartID == startID,
+                            !self.shouldCancelRecording
+                        else {
+                            speculativeSession?.cancel()
+                            return
+                        }
+                        if let realCallback {
+                            let droppedStartupChunks = realtimeAudioGate.activate(realCallback)
+                            if droppedStartupChunks > 0 {
+                                self.logger.warning(
+                                    "Realtime startup audio gate dropped \(droppedStartupChunks, privacy: .public) chunks before streaming became active"
+                                )
+                            }
+                        } else {
+                            _ = realtimeAudioGate.reset()
+                            self.recorder.onAudioChunk = nil
+                        }
+                    } else if self.serviceRegistry.shouldUseRealtimeTranscription(for: transcriptionConfiguration),
+                        let contextStore = self.activeRecordingContextStore
+                    {
+                        let session = self.serviceRegistry.createSession(
+                            for: transcriptionConfiguration,
+                            onPartialTranscript: { [weak self] partial in
+                                Task { @MainActor in
+                                    guard let self,
+                                        self.activeRecordingStartID == startID,
+                                        self.recordingState == .recording
+                                    else {
+                                        return
+                                    }
+                                    self.partialTranscript = partial
+                                }
+                            }
+                        )
+                        self.currentSession = session
+                        self.currentSessionTranscriptionConfiguration = transcriptionConfiguration
+                        let realCallback = try await session.prepare(
+                            configuration: transcriptionConfiguration,
+                            vocabulary: contextStore.vocabularyPreparation.current
+                        )
+
+                        if let realCallback {
+                            let droppedStartupChunks = realtimeAudioGate.activate(realCallback)
+                            if droppedStartupChunks > 0 {
+                                self.logger.warning(
+                                    "Realtime startup audio gate dropped \(droppedStartupChunks, privacy: .public) chunks before streaming became active"
+                                )
+                            }
+                        } else {
+                            _ = realtimeAudioGate.reset()
+                            self.recorder.onAudioChunk = nil
+                        }
+                    } else {
+                        self.currentSession = nil
+                        self.currentSessionTranscriptionConfiguration = nil
+                        self.recorder.onAudioChunk = nil
+                        _ = realtimeAudioGate.reset()
+                    }
+
+                    self.scheduleVoiceInkRefinePreparation(for: startID)
+
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let currentModel = transcriptionConfiguration.model
+
+                        if currentModel.provider == .whisper {
+                            if let localWhisperModel = self.whisperModelManager.availableModels.first(where: {
+                                $0.name == currentModel.name
+                            }),
+                                self.whisperModelManager.whisperContext == nil
+                            {
+                                do {
+                                    try await self.whisperModelManager.loadModel(localWhisperModel)
+                                } catch {
+                                    self.logger.error("❌ Model loading failed: \(error, privacy: .public)")
+                                }
+                            }
+                        } else if let fluidAudioModel = currentModel as? FluidAudioModel {
+                            // Unified streaming does not need the offline encoder.
+                            if transcriptionConfiguration.isRealtimeEnabled,
+                                FluidAudioModelManager.isParakeetUnifiedModel(named: fluidAudioModel.name)
+                            {
+                                return
+                            }
+                            try? await self.serviceRegistry.fluidAudioTranscriptionService.loadModel(
+                                for: fluidAudioModel)
+                        } else if let transcribeCppModel = currentModel as? TranscribeCppModel {
+                            try? await self.serviceRegistry.transcribeCppTranscriptionService.loadModel(
+                                for: transcribeCppModel)
                         }
                     }
-                } else {
-                    if activeRecordingStartID == startID {
-                        activeRecordingStartID = nil
-                        recordedFile = nil
-                        recordingState = .idle
+                } catch {
+                    activeModeTask.cancel()
+                    speculativePrepareTask?.cancel()
+                    speculativeSession?.cancel()
+                    self.logger.error("Recording failed to start: \(error, privacy: .public)")
+                    let audioFailure = self.recordingAudioFailure(for: error)
+                    if audioFailure == nil {
+                        await self.recorder.stopRecording()
                     }
-                    logger.error("Recording permission denied")
+                    self.cancelCurrentSession()
+                    if let recordedFile = self.recordedFile {
+                        try? FileManager.default.removeItem(at: recordedFile)
+                    }
+                    self.recordingState = .idle
+                    self.recordedFile = nil
+                    self.activeRecordingStartID = nil
+                    self.clearActiveRecordingContext()
+                    await self.cleanupResources()
+                    if let failure = audioFailure {
+                        NotificationManager.shared.showNotification(
+                            title: failure.title,
+                            type: .error,
+                            duration: 7.0,
+                            actionButton: (failure.actionLabel, failure.action)
+                        )
+                    } else {
+                        NotificationManager.shared.showNotification(
+                            title: String(localized: "Recording failed to start"), type: .error)
+                    }
+                    await self.recorderUIManager?.dismissRecorderPanel()
                 }
             }
         }
-    }
-
-    private func requestRecordPermission(response: @escaping (Bool) -> Void) {
-        response(true)
     }
 
     @MainActor
@@ -610,6 +670,10 @@ class VoiceInkEngine: NSObject, ObservableObject {
 
     var canSplitInstructionDuringRecording: Bool {
         recordingState == .recording && !activeRecordingUseCase.isAssistantFollowUp
+    }
+
+    var canSplitInstructionWhenRecording: Bool {
+        !activeRecordingUseCase.isAssistantFollowUp
     }
 
     func switchActiveModeDuringRecording(to modeID: UUID) {

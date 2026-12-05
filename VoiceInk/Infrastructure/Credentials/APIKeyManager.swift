@@ -72,6 +72,7 @@ final class APIKeyManager {
         }
         let value = keychain.getString(forKey: keyIdentifier)
         keyValues.withLock { $0[keyIdentifier] = value }
+        keyPresence.withLock { $0[keyIdentifier] = (value?.isEmpty == false) }
         return value
     }
 
@@ -95,9 +96,17 @@ final class APIKeyManager {
         if let cached = keyPresence.withLock({ $0[keyIdentifier] }) {
             return cached
         }
+        if let cachedValue = keyValues.withLock({ $0[keyIdentifier] }) {
+            let exists = (cachedValue?.isEmpty == false)
+            keyPresence.withLock { $0[keyIdentifier] = exists }
+            return exists
+        }
         // Only cache definite answers; a transient Keychain error is retried on the next call.
         guard let exists = keychain.exists(forKey: keyIdentifier) else { return false }
         keyPresence.withLock { $0[keyIdentifier] = exists }
+        if !exists {
+            keyValues.withLock { $0[keyIdentifier] = nil }
+        }
         return exists
     }
 

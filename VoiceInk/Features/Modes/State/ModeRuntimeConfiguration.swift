@@ -115,9 +115,7 @@ enum ModeRuntimeResolver {
             return .modelNotFound(mode: mode)
         }
 
-        guard transcriptionModelManager.usableModels.contains(where: {
-            $0.selectionKey == model.selectionKey
-        }) else {
+        guard transcriptionModelManager.isModelUsable(model) else {
             return .unavailable(mode: mode, model: model)
         }
 

@@ -45,15 +45,30 @@ class MiniWindowManager {
     /// capture and a transcription session in the same code path.
     @discardableResult
     func show(on screen: NSScreen? = nil) -> Bool {
-        if panel == nil { initializeWindow(on: screen) }
+        var precomputedFrame: NSRect?
+        if panel == nil {
+            precomputedFrame = initializeWindow(on: screen)
+        }
         guard let panel else { return false }
-        return panel.show(on: screen)
+        return panel.show(on: screen, precomputedFrame: precomputedFrame)
     }
 
     /// Tears the window down rather than just ordering it out, so `isVisible` is never used as a
     /// liveness test and no panel is carried across dictations.
+    /// Orders out immediately so the screen clears instantly and defers `close()` off the paste critical path.
     func hide() {
-        deinitializeWindow()
+        guard let outgoingPanel = panel else {
+            deinitializeWindow()
+            return
+        }
+        let outgoingController = windowController
+        outgoingPanel.orderOut(nil)
+        panel = nil
+        windowController = nil
+        DispatchQueue.main.async {
+            outgoingController?.close()
+            _ = outgoingPanel
+        }
     }
 
     func destroyWindow() {
@@ -63,11 +78,12 @@ class MiniWindowManager {
     // Rebuilding gives the SwiftUI content a new identity, so view-local state inside it is
     // reset — currently the assistant follow-up draft and its focus. The conversation itself
     // lives in `AssistantSession`, which is owned by the engine and survives.
-    private func initializeWindow(on screen: NSScreen?) {
+    @discardableResult
+    private func initializeWindow(on screen: NSScreen?) -> NSRect? {
         deinitializeWindow()
         guard let metrics = MiniRecorderPanel.calculateWindowMetrics(screen: screen) else {
             logger.error("Mini panel not created: no screen available")
-            return
+            return nil
         }
         let newPanel = MiniRecorderPanel(contentRect: metrics)
         let view = makeView()
@@ -75,6 +91,7 @@ class MiniWindowManager {
         newPanel.contentView = hostingController.view
         panel = newPanel
         windowController = NSWindowController(window: newPanel)
+        return metrics
     }
 
     private func deinitializeWindow() {

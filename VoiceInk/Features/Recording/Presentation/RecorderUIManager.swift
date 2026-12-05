@@ -299,6 +299,12 @@ class RecorderUIManager: ObservableObject, RecorderPanelPresenting {
         return engine.canSplitInstructionDuringRecording
     }
 
+    /// Safe to read inside Combine `willSet` observers where `recordingState` has not finished updating yet.
+    var canSplitInstructionWhenRecording: Bool {
+        guard let engine else { return false }
+        return engine.canSplitInstructionWhenRecording
+    }
+
     func toggleInstructionSplit() async {
         guard isActivelyRecording, let engine else { return }
         await engine.toggleInstructionSplit()
@@ -316,8 +322,11 @@ class RecorderUIManager: ObservableObject, RecorderPanelPresenting {
     func dismissRecorderPanel() async {
         guard let engine = engine else { return }
 
-        hideRecorderPanel()
-        isRecorderPanelVisible = false
+        if isRecorderPanelVisible {
+            isRecorderPanelVisible = false
+        } else {
+            hideRecorderPanel()
+        }
         engine.assistantSession.reset()
     }
 

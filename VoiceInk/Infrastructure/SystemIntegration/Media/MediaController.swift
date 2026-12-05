@@ -25,19 +25,33 @@ final class MediaController: ObservableObject {
         recordingSessionID = sessionID
     }
 
-    func muteSystemAudio(sessionID: UUID) -> Bool {
+    func muteSystemAudio(sessionID: UUID) async -> Bool {
         guard sessionID == recordingSessionID, !Task.isCancelled, isSystemMuteEnabled else { return false }
-        guard let deviceID = getDefaultOutputDevice(),
-            let currentlyMuted = isSystemAudioMuted(deviceID: deviceID) else {
+        let outcome = await Task.detached(priority: .userInitiated) { () -> (AudioDeviceID?, Bool) in
+            guard let deviceID = Self.getDefaultOutputDevice(),
+                let currentlyMuted = Self.isSystemAudioMuted(deviceID: deviceID)
+            else {
+                return (nil, false)
+            }
+            if currentlyMuted {
+                return (nil, true)
+            }
+            let ok = Self.setSystemMuted(true, deviceID: deviceID)
+            return (ok ? deviceID : nil, ok)
+        }.value
+
+        guard sessionID == recordingSessionID, !Task.isCancelled else {
+            if let mutedDeviceID = outcome.0 {
+                Task.detached(priority: .userInitiated) {
+                    _ = Self.setSystemMuted(false, deviceID: mutedDeviceID)
+                }
+            }
             return false
         }
-        // A device already muted by the user is never added to our ownership.
-        guard !currentlyMuted else { return true }
-        guard setSystemMuted(true, deviceID: deviceID) else {
-            return false
+        if let mutedDeviceID = outcome.0 {
+            mutedDevices.insert(mutedDeviceID)
         }
-        mutedDevices.insert(deviceID)
-        return true
+        return outcome.1
     }
 
     func unmuteSystemAudio(sessionID: UUID) async {
@@ -54,14 +68,16 @@ final class MediaController: ObservableObject {
 
         // Restore the devices we actually muted, rather than the current default.
         // Restore ownership even if the preference was disabled during recording.
-        for deviceID in Array(mutedDevices) {
-            if setSystemMuted(false, deviceID: deviceID) {
-                mutedDevices.remove(deviceID)
-            }
+        let targets = Array(mutedDevices)
+        let unmuted = await Task.detached(priority: .userInitiated) {
+            targets.filter { Self.setSystemMuted(false, deviceID: $0) }
+        }.value
+        for deviceID in unmuted {
+            mutedDevices.remove(deviceID)
         }
     }
 
-    private func getDefaultOutputDevice() -> AudioDeviceID? {
+    private nonisolated static func getDefaultOutputDevice() -> AudioDeviceID? {
         var deviceID = AudioDeviceID(0)
         var propertySize = UInt32(MemoryLayout<AudioDeviceID>.size)
 
@@ -83,7 +99,7 @@ final class MediaController: ObservableObject {
         return status == noErr && deviceID != kAudioObjectUnknown ? deviceID : nil
     }
 
-    private func isSystemAudioMuted(deviceID: AudioDeviceID) -> Bool? {
+    private nonisolated static func isSystemAudioMuted(deviceID: AudioDeviceID) -> Bool? {
         var muted: UInt32 = 0
         var propertySize = UInt32(MemoryLayout<UInt32>.size)
 
@@ -102,7 +118,7 @@ final class MediaController: ObservableObject {
         return status == noErr ? muted != 0 : nil
     }
 
-    private func setSystemMuted(_ muted: Bool, deviceID: AudioDeviceID) -> Bool {
+    private nonisolated static func setSystemMuted(_ muted: Bool, deviceID: AudioDeviceID) -> Bool {
         var muteValue: UInt32 = muted ? 1 : 0
         let propertySize = UInt32(MemoryLayout<UInt32>.size)
 

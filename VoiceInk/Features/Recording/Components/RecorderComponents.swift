@@ -43,9 +43,9 @@ struct RecorderRecordButton: View {
 
     private var visualState: VisualState {
         switch recordingState {
-        case .idle, .starting, .busy:
+        case .idle, .busy:
             return .ready
-        case .recording:
+        case .starting, .recording:
             return .recording
         case .transcribing, .enhancing:
             return .processing

@@ -19,9 +19,10 @@ class NotchRecorderPanel: KeyablePanel {
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "NotchRecorderPanel")
     let screenMetrics = NotchRecorderScreenMetrics()
 
-    init(contentRect: NSRect) {
-        // Previously this initializer ignored `contentRect` and recomputed the metrics itself.
-        // The only caller passes the metrics it just computed, so behaviour is unchanged.
+    init(contentRect: NSRect, notchSize: NSSize? = nil) {
+        if let notchSize {
+            screenMetrics.notchSize = notchSize
+        }
         super.init(
             contentRect: contentRect,
             styleMask: [.nonactivatingPanel, .fullSizeContentView, .hudWindow],
@@ -77,19 +78,23 @@ class NotchRecorderPanel: KeyablePanel {
     }
 
     @discardableResult
-    func show(on screen: NSScreen? = nil) -> Bool {
-        guard let metrics = NotchRecorderPanel.calculateWindowMetrics(screen: screen) else {
+    func show(
+        on screen: NSScreen? = nil,
+        precomputedMetrics: (frame: NSRect, notchWidth: CGFloat, notchHeight: CGFloat)? = nil
+    ) -> Bool {
+        guard let metrics = precomputedMetrics ?? NotchRecorderPanel.calculateWindowMetrics(screen: screen) else {
             logger.error("Notch panel show skipped: no screen available")
             return false
         }
 
-        screenMetrics.notchSize = NSSize(width: metrics.notchWidth, height: metrics.notchHeight)
-        setFrame(metrics.frame, display: true)
+        let targetNotchSize = NSSize(width: metrics.notchWidth, height: metrics.notchHeight)
+        if screenMetrics.notchSize != targetNotchSize {
+            screenMetrics.notchSize = targetNotchSize
+        }
+        if frame != metrics.frame {
+            setFrame(metrics.frame, display: false)
+        }
         orderFrontRegardless()
-
-        logger.notice(
-            "Notch panel frame=\(NSStringFromRect(self.frame), privacy: .public) notch=\(metrics.notchWidth, privacy: .public)x\(metrics.notchHeight, privacy: .public) screens=\(NSScreen.screens.count, privacy: .public) onActiveSpace=\(self.isOnActiveSpace, privacy: .public)"
-        )
         return true
     }
 

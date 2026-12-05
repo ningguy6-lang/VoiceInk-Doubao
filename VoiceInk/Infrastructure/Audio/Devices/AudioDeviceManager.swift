@@ -31,6 +31,11 @@ class AudioDeviceManager: ObservableObject {
     private var defaultInputDeviceListener: AudioObjectPropertyListenerBlock?
     private let channelDiscoveryQueue = DispatchQueue(
         label: "com.prakashjoshipax.voiceink.audioChannelDiscovery", qos: .userInitiated)
+    private struct DeviceClassification: Sendable {
+        let isInternalMicrophone: Bool
+        let transportType: UInt32
+    }
+    private let deviceClassificationCache = OSAllocatedUnfairLock<[AudioDeviceID: DeviceClassification]>(initialState: [:])
 
     var isRecordingActive: Bool { recordingDeviceSession.isActive }
     var activeRecordingDeviceID: AudioDeviceID? { recordingDeviceSession.activeDeviceID }
@@ -135,25 +140,37 @@ class AudioDeviceManager: ObservableObject {
         guard let devices = queryCurrentInputDevices() else {
             return
         }
+        let applyDeviceList: () -> Void = { [weak self] in
+            guard let self else { return }
+            self.availableDevices = devices
+            if let currentID = self.selectedDeviceID, !devices.contains(where: { $0.id == currentID }) {
+                if !self.isRecordingActive {
+                    if self.inputMode == .prioritized {
+                        self.selectHighestPriorityAvailableDevice()
+                    } else {
+                        self.fallbackToDefaultDevice()
+                    }
+                }
+            }
+            completion?()
+        }
+        if Thread.isMainThread {
+            applyDeviceList()
+        } else {
+            DispatchQueue.main.async(execute: applyDeviceList)
+        }
+
         channelDiscoveryQueue.async { [weak self] in
+            guard let self else { return }
             let inputChannels = Dictionary(uniqueKeysWithValues: devices.map {
                 ($0.id, AudioDeviceConfiguration.inputChannels(deviceID: $0.id))
             })
+            let classifications = self.computeDeviceClassifications(for: devices)
+            self.deviceClassificationCache.withLock { $0 = classifications }
 
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                self.availableDevices = devices.map { ($0.id, $0.uid, $0.name) }
+                guard let self else { return }
                 self.inputChannelsByDevice = inputChannels
-                if let currentID = self.selectedDeviceID, !devices.contains(where: { $0.id == currentID }) {
-                    if !self.isRecordingActive {
-                        if self.inputMode == .prioritized {
-                            self.selectHighestPriorityAvailableDevice()
-                        } else {
-                            self.fallbackToDefaultDevice()
-                        }
-                    }
-                }
-                completion?()
             }
         }
     }
@@ -164,6 +181,8 @@ class AudioDeviceManager: ObservableObject {
     func refreshAvailableDevicesSynchronously() {
         guard let devices = queryCurrentInputDevices() else { return }
         self.availableDevices = devices
+        let classifications = computeDeviceClassifications(for: devices)
+        deviceClassificationCache.withLock { $0 = classifications }
         channelDiscoveryQueue.async { [weak self] in
             let inputChannels = Dictionary(uniqueKeysWithValues: devices.map {
                 ($0.id, AudioDeviceConfiguration.inputChannels(deviceID: $0.id))
@@ -172,6 +191,29 @@ class AudioDeviceManager: ObservableObject {
                 self?.inputChannelsByDevice = inputChannels
             }
         }
+    }
+
+    private func computeDeviceClassifications(
+        for devices: [(id: AudioDeviceID, uid: String, name: String)]
+    ) -> [AudioDeviceID: DeviceClassification] {
+        var result: [AudioDeviceID: DeviceClassification] = [:]
+        result.reserveCapacity(devices.count)
+        for device in devices {
+            let transport = getUInt32DeviceProperty(
+                deviceID: device.id,
+                selector: kAudioDevicePropertyTransportType
+            ) ?? 0
+            let isInternal = computeIsInternalMicrophone(
+                deviceID: device.id,
+                uid: device.uid,
+                transportType: transport
+            )
+            result[device.id] = DeviceClassification(
+                isInternalMicrophone: isInternal,
+                transportType: transport
+            )
+        }
+        return result
     }
 
     private func queryCurrentInputDevices() -> [(id: AudioDeviceID, uid: String, name: String)]? {
@@ -659,19 +701,47 @@ class AudioDeviceManager: ObservableObject {
         return property
     }
 
+    func isBluetoothDevice(_ deviceID: AudioDeviceID) -> Bool {
+        let transport: UInt32
+        if let cached = deviceClassificationCache.withLock({ $0[deviceID]?.transportType }) {
+            transport = cached
+        } else {
+            transport = getUInt32DeviceProperty(
+                deviceID: deviceID,
+                selector: kAudioDevicePropertyTransportType
+            ) ?? 0
+        }
+        return transport == kAudioDeviceTransportTypeBluetooth
+            || transport == kAudioDeviceTransportTypeBluetoothLE
+    }
+
     /// The MacBook's internal microphone is physically disconnected when the lid closes.
     /// A headset-jack microphone also uses the built-in codec, so transport alone cannot identify lid-dependent inputs.
     func isInternalMicrophone(_ deviceID: AudioDeviceID) -> Bool {
-        guard
-            getUInt32DeviceProperty(
-                deviceID: deviceID,
-                selector: kAudioDevicePropertyTransportType
-            ) == kAudioDeviceTransportTypeBuiltIn
-        else {
+        if let cached = deviceClassificationCache.withLock({ $0[deviceID]?.isInternalMicrophone }) {
+            return cached
+        }
+        let transport = getUInt32DeviceProperty(
+            deviceID: deviceID,
+            selector: kAudioDevicePropertyTransportType
+        ) ?? 0
+        let uid = availableDevices.first(where: { $0.id == deviceID })?.uid ?? getDeviceUID(deviceID: deviceID)
+        let isInternal = computeIsInternalMicrophone(deviceID: deviceID, uid: uid, transportType: transport)
+        deviceClassificationCache.withLock {
+            $0[deviceID] = DeviceClassification(isInternalMicrophone: isInternal, transportType: transport)
+        }
+        return isInternal
+    }
+
+    private func computeIsInternalMicrophone(
+        deviceID: AudioDeviceID,
+        uid: String?,
+        transportType: UInt32
+    ) -> Bool {
+        guard transportType == kAudioDeviceTransportTypeBuiltIn else {
             return false
         }
 
-        let uid = getDeviceUID(deviceID: deviceID)
         let dataSource = getUInt32DeviceProperty(
             deviceID: deviceID,
             selector: kAudioDevicePropertyDataSource,

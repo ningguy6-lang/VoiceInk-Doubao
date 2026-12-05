@@ -132,8 +132,6 @@ final class CoreAudioRecorder: @unchecked Sendable {
         teardownPreparedAudioUnit()
         currentDeviceID = deviceID
 
-        logDeviceDetails(deviceID: deviceID)
-
         do {
             try createAudioUnit()
 
@@ -147,6 +145,10 @@ final class CoreAudioRecorder: @unchecked Sendable {
         } catch {
             teardownPreparedAudioUnit()
             throw error
+        }
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            self?.logDeviceDetails(deviceID: deviceID)
         }
     }
 
@@ -641,12 +643,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
     }
 
     private func createOutputFile(at url: URL) throws {
-        // Remove existing file if any
-        if FileManager.default.fileExists(atPath: url.path) {
-            try FileManager.default.removeItem(at: url)
-        }
-
-        // Create ExtAudioFile for writing
+        // Create ExtAudioFile for writing (eraseFile flag handles overwrite without a redundant stat/unlink).
         var fileRef: ExtAudioFileRef?
         var status = ExtAudioFileCreateWithURL(
             url as CFURL,
@@ -711,7 +708,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
     private func isPrepared(for deviceID: AudioDeviceID, selectedInputChannels: [UInt32]?) -> Bool {
         guard let audioUnit, isAudioUnitInitialized,
-              currentDeviceID == deviceID, isDeviceAvailable(deviceID) else { return false }
+              currentDeviceID == deviceID else { return false }
 
         // A DAW or a Bluetooth route change can reconfigure an existing device
         // without changing its ID. The cached AUHAL client format then becomes
@@ -733,14 +730,23 @@ final class CoreAudioRecorder: @unchecked Sendable {
             &currentFormat, &size
         ) == noErr else { return false }
 
-        return currentFormat.mSampleRate == deviceFormat.mSampleRate
-            && currentFormat.mChannelsPerFrame == deviceFormat.mChannelsPerFrame
-            && renderFrameCapacity(for: deviceID) <= renderBufferSize / captureChannelCount
-            && captureChannelSelection == AudioInputChannelSelection.resolve(
-                deviceChannelCount: currentFormat.mChannelsPerFrame,
-                preferredStereoChannels: getPreferredInputChannels(deviceID: deviceID),
-                selectedChannels: selectedInputChannels
-            )
+        guard currentFormat.mSampleRate == deviceFormat.mSampleRate,
+            currentFormat.mChannelsPerFrame == deviceFormat.mChannelsPerFrame,
+            renderFrameCapacity(for: deviceID) <= renderBufferSize / captureChannelCount
+        else {
+            return false
+        }
+
+        let preferredStereoChannels: [UInt32]? =
+            (selectedInputChannels == nil && currentFormat.mChannelsPerFrame > 1)
+            ? getPreferredInputChannels(deviceID: deviceID)
+            : nil
+
+        return captureChannelSelection == AudioInputChannelSelection.resolve(
+            deviceChannelCount: currentFormat.mChannelsPerFrame,
+            preferredStereoChannels: preferredStereoChannels,
+            selectedChannels: selectedInputChannels
+        )
     }
 
     private func validateDevice(_ deviceID: AudioDeviceID) throws {
@@ -1017,7 +1023,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
     private func waitForRenderCallbacksToFinish() {
         while renderCallbacksInFlight.load(ordering: .acquiring) > 0 {
-            Thread.sleep(forTimeInterval: 0.001)
+            usleep(200)
         }
     }
 

@@ -165,7 +165,6 @@ class RecordingShortcutManager: ObservableObject {
         ShortcutDiagnostics.observeEnvironment(reason: "startup", force: true)
 
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 100_000_000)
             self.refreshShortcutMonitoring(reason: "startup")
         }
     }

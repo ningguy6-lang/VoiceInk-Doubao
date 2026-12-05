@@ -40,6 +40,9 @@ enum RecordingContextCaptureService {
     ) -> [Task<Void, Never>] {
         let screenCapture = Task { @MainActor in
             guard CGPreflightScreenCaptureAccess(), !Task.isCancelled else { return }
+            // Let HUD animation, AUHAL start, and streaming WebSocket connect claim the first 150ms uncontested.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
             let screenCaptureService = ScreenCaptureService()
             let screenText = await screenCaptureService.captureAndExtractText()
             guard !Task.isCancelled else { return }
