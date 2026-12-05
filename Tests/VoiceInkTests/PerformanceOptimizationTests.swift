@@ -2,6 +2,7 @@
 // Added for this modified fork of Beingpax/VoiceInk on 2026-12-04.
 // Licensed under the GNU General Public License v3.0 (see LICENSE).
 
+import AVFoundation
 import Carbon.HIToolbox
 import Foundation
 import Testing
@@ -186,5 +187,189 @@ struct PerformanceOptimizationTests {
         ModeFormWarmupStore.shared.releaseTransientCaches()
         #expect(ModeFormWarmupStore.shared.installedApps.isEmpty)
         #expect(ModeFormWarmupStore.shared.snapshot.usableTranscriptionModels.isEmpty)
+    }
+
+    @Test @MainActor func selectedTextAbortsImmediatelyWhenMenuCopyDisabled() async {
+        final class StubPasteboard: SelectionPasteboard {
+            var changeCount = 1
+            var captureCalls = 0
+            func capture() -> ClipboardSnapshot? {
+                captureCalls += 1
+                return nil
+            }
+            func readText() -> String? { nil }
+            func markTransient(ifUnchangedSince changeCount: Int) -> ClipboardWriteResult { .complete(changeCount: changeCount) }
+            func restore(_ snapshot: ClipboardSnapshot, ifUnchangedSince changeCount: Int) -> ClipboardWriteResult {
+                .complete(changeCount: changeCount)
+            }
+        }
+
+        var postCopyCalled = false
+        var waitCalls = 0
+        let pasteboard = StubPasteboard()
+        let environment = SelectedTextCaptureEnvironment(
+            hasAccessibilityPermission: { true },
+            frontmostProcessID: { 99999 },
+            currentProcessID: 1,
+            readSelection: { _ in .unavailable },
+            postCopy: { _ in
+                postCopyCalled = true
+                return true
+            },
+            uptime: { ProcessInfo.processInfo.systemUptime },
+            waitForClipboardChange: { waitCalls += 1 },
+            copyWait: 0.5,
+            findMenuCopy: { _ in .disabled }
+        )
+
+        let start = CFAbsoluteTimeGetCurrent()
+        let capture = SelectedTextCapture(environment: environment, pasteboard: pasteboard)
+        let text = await capture.fetchSelectedText()
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+
+        #expect(text == nil)
+        #expect(!postCopyCalled)
+        #expect(waitCalls == 0)
+        #expect(pasteboard.captureCalls == 0)
+        print(String(format: "[Perf] SelectedText disabled Edit>Copy abort: %.3fms (saved ~500ms)", elapsedMs))
+        #expect(elapsedMs < 50)
+    }
+
+    @Test @MainActor func singleModelUsabilityMatchesFullCatalogAndRunsFaster() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voiceink-perf-o1-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let whisperManager = WhisperModelManager(modelsDirectory: tempDir)
+        let fluidManager = FluidAudioModelManager()
+        let manager = TranscriptionModelManager(
+            whisperModelManager: whisperManager,
+            fluidAudioModelManager: fluidManager
+        )
+        guard let target = manager.allAvailableModels.first(where: { $0.name == DoubaoProvider.seedASRResourceID })
+        else {
+            Issue.record("Doubao Seed ASR model missing from catalog")
+            return
+        }
+
+        let expected = manager.usableModels.contains { $0.selectionKey == target.selectionKey }
+        #expect(manager.isModelUsable(target) == expected)
+
+        let iterations = 40
+        let fullScanStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<iterations {
+            manager.invalidateUsableModelsCache()
+            _ = manager.usableModels.contains { $0.selectionKey == target.selectionKey }
+        }
+        let fullScanMs = (CFAbsoluteTimeGetCurrent() - fullScanStart) * 1000
+
+        let singleCheckStart = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<iterations {
+            _ = manager.isModelUsable(target)
+        }
+        let singleCheckMs = (CFAbsoluteTimeGetCurrent() - singleCheckStart) * 1000
+
+        print(
+            String(
+                format: "[Perf] Single-model usability (%d cold checks): fullScan=%.3fms o1Check=%.3fms",
+                iterations, fullScanMs, singleCheckMs
+            )
+        )
+        #expect(singleCheckMs < fullScanMs)
+    }
+
+    @Test func fastWAVHeaderDurationAndZeroTranscodeSlicerSpeed() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voiceink-perf-10s-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let sampleRate: UInt32 = 16_000
+        let durationSeconds = 10
+        let frameCount = Int(sampleRate) * durationSeconds
+        let pcmByteCount = frameCount * 2
+
+        var wav = Data(capacity: 44 + pcmByteCount)
+        func appendLE16(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        func appendLE32(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { wav.append(contentsOf: $0) }
+        }
+        wav.append(contentsOf: [0x52, 0x49, 0x46, 0x46])
+        appendLE32(UInt32(36 + pcmByteCount))
+        wav.append(contentsOf: [0x57, 0x41, 0x56, 0x45])
+        wav.append(contentsOf: [0x66, 0x6D, 0x74, 0x20])
+        appendLE32(16)
+        appendLE16(1)
+        appendLE16(1)
+        appendLE32(sampleRate)
+        appendLE32(sampleRate * 2)
+        appendLE16(2)
+        appendLE16(16)
+        wav.append(contentsOf: [0x64, 0x61, 0x74, 0x61])
+        appendLE32(UInt32(pcmByteCount))
+        wav.append(Data(count: pcmByteCount))
+        try wav.write(to: tempURL)
+
+        let avStart = CFAbsoluteTimeGetCurrent()
+        let avAsset = AVURLAsset(url: tempURL)
+        let avDuration = CMTimeGetSeconds(try await avAsset.load(.duration))
+        let avMs = (CFAbsoluteTimeGetCurrent() - avStart) * 1000
+
+        let fastStart = CFAbsoluteTimeGetCurrent()
+        let fastDuration = try #require(AudioFileSlicer.fastWAVDurationSeconds(at: tempURL))
+        let fastMs = (CFAbsoluteTimeGetCurrent() - fastStart) * 1000
+
+        #expect(abs(fastDuration - avDuration) < 0.001)
+
+        let sliceStart = CFAbsoluteTimeGetCurrent()
+        let sliced = try AudioFileSlicer.sliceWAV(at: tempURL, splitAtSeconds: 6.5)
+        let sliceMs = (CFAbsoluteTimeGetCurrent() - sliceStart) * 1000
+        defer { sliced.cleanupTemporaryFiles() }
+
+        #expect(sliced.leadingURL != nil)
+        #expect(sliced.trailingURL != nil)
+        if let leadingURL = sliced.leadingURL, let trailingURL = sliced.trailingURL {
+            #expect(abs((AudioFileSlicer.fastWAVDurationSeconds(at: leadingURL) ?? 0) - 6.5) < 0.01)
+            #expect(abs((AudioFileSlicer.fastWAVDurationSeconds(at: trailingURL) ?? 0) - 3.5) < 0.01)
+        }
+        print(
+            String(
+                format: "[Perf] 10s WAV duration: AVURLAsset=%.3fms fastHeader=%.3fms | sliceWAV=%.3fms",
+                avMs, fastMs, sliceMs
+            )
+        )
+        #expect(fastMs < avMs)
+    }
+
+    @Test func doubaoAudioFrameSkipsZlibCompressionWhileJSONKeepsGzip() {
+        let pcm = Data(repeating: 0x3A, count: 3_200)
+        let audioFrame = DoubaoSAUCProtocol.buildAudioRequest(sequence: 2, audioData: pcm, isLast: false)
+        // Byte 2 low nibble is compression: 0x0 = compressionNone, 0x1 = compressionGzip.
+        #expect((audioFrame[2] & 0x0F) == DoubaoSAUCProtocol.compressionNone)
+        #expect(audioFrame.count == 12 + pcm.count)
+
+        let json = Data("{\"audio\":{\"format\":\"pcm\"}}".utf8)
+        let initFrame = DoubaoSAUCProtocol.buildFullClientRequest(sequence: 1, jsonPayload: json)
+        #expect((initFrame[2] & 0x0F) == DoubaoSAUCProtocol.compressionGzip)
+    }
+
+    @Test func precompiledOutputFilterAndCachedParagraphFormatterBenchmark() {
+        let sample = "<TAG>noise</TAG> Hello [applause]   world, um, this is a fast test. Second sentence here! Third sentence here? Fourth sentence right now. Fifth sentence to test chunking."
+        let filtered = TranscriptionOutputFilter.filter(sample, language: "en")
+        #expect(!filtered.contains("noise"))
+        #expect(!filtered.contains("[applause]"))
+        #expect(!filtered.contains("  "))
+
+        let start = CFAbsoluteTimeGetCurrent()
+        for _ in 0..<200 {
+            let clean = TranscriptionOutputFilter.filter(sample, language: "en")
+            _ = ParagraphFormatter.format(clean)
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        print(String(format: "[Perf] OutputFilter + ParagraphFormatter (200 iterations): %.2fms", elapsedMs))
     }
 }
