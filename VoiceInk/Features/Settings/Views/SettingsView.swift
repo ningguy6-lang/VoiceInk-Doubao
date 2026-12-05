@@ -395,12 +395,3 @@ struct SettingsView: View {
         }
     }
 }
-
-extension Text {
-    func settingsDescription() -> some View {
-        self
-            .font(.system(size: 12))
-            .foregroundColor(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}

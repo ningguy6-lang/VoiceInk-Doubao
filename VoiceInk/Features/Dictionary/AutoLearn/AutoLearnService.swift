@@ -115,6 +115,7 @@ actor AutoLearnService {
         guard replacementStore == nil else { return }
         suggestionsDidChange = onSuggestionsChanged
         replacementStore = WordReplacementStore(modelContainer: modelContainer)
+        guard isEnabled else { return }
         do {
             try await prepareForReview()
             await suggestionThresholdDidChange()

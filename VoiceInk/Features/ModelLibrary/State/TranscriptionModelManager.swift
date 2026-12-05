@@ -5,7 +5,7 @@ import os
 @MainActor
 class TranscriptionModelManager: ObservableObject {
     @Published var currentTranscriptionModel: (any TranscriptionModel)?
-    @Published var allAvailableModels: [any TranscriptionModel] = TranscriptionModelRegistry.models
+    @Published var allAvailableModels: [any TranscriptionModel] = []
 
     private weak var whisperModelManager: WhisperModelManager?
     private weak var fluidAudioModelManager: FluidAudioModelManager?
@@ -17,9 +17,16 @@ class TranscriptionModelManager: ObservableObject {
 
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "TranscriptionModelManager")
 
-    init(whisperModelManager: WhisperModelManager, fluidAudioModelManager: FluidAudioModelManager) {
+    init(
+        whisperModelManager: WhisperModelManager,
+        fluidAudioModelManager: FluidAudioModelManager,
+        deferInitialModelLoad: Bool = false
+    ) {
         self.whisperModelManager = whisperModelManager
         self.fluidAudioModelManager = fluidAudioModelManager
+        if !deferInitialModelLoad {
+            self.allAvailableModels = TranscriptionModelRegistry.models
+        }
 
         // Wire up deletion callbacks so each manager notifies this manager.
         whisperModelManager.onModelDeleted = { [weak self] modelName in

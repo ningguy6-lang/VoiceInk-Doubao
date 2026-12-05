@@ -9,37 +9,34 @@ struct VoiceInkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     let container: ModelContainer
 
-    // Retain the engine without re-evaluating every scene on each recording state and live
-    // transcript update. Views that display engine state observe it via environmentObject.
+    // Retain managers without re-evaluating the root App scenes on every recording, download, or AI state tick.
+    // Child views observe them selectively via `@EnvironmentObject`.
     @State private var engine: VoiceInkEngine
-    // Retain managers without subscribing the entire scene to download progress.
     @State private var whisperModelManager: WhisperModelManager
     @State private var fluidAudioModelManager: FluidAudioModelManager
-    @StateObject private var transcriptionModelManager: TranscriptionModelManager
-    @StateObject private var recorderUIManager: RecorderUIManager
-    @StateObject private var recordingShortcutManager: RecordingShortcutManager
+    @State private var transcriptionModelManager: TranscriptionModelManager
+    @State private var recorderUIManager: RecorderUIManager
+    @State private var recordingShortcutManager: RecordingShortcutManager
     @StateObject private var menuBarManager: MenuBarManager
-    @StateObject private var mainWindowNavigation = MainWindowNavigation.shared
+    @State private var mainWindowNavigation = MainWindowNavigation.shared
     @StateObject private var mainWindowLifecycle = MainWindowLifecycle.shared
-    @StateObject private var aiService = AIService()
-    @StateObject private var enhancementService: AIEnhancementService
-    @StateObject private var activeWindowService = ActiveWindowService.shared
+    @State private var aiService: AIService
+    @State private var enhancementService: AIEnhancementService
+    @State private var prewarmService: ModelPrewarmService
     @AppStorage(OnboardingSettings.completedV2Key) private var hasCompletedOnboardingV2 = false
     @State private var showMenuBarIcon = true
     @State private var didShowLaunchReminders = false
 
-    // Audio cleanup manager for automatic deletion of old audio files
-    private let audioCleanupManager = AudioCleanupManager.shared
-
-    // Transcription auto-cleanup service for zero data retention
-    private let transcriptionAutoCleanupService = TranscriptionAutoCleanupService.shared
-
-    // Model prewarm service for optimizing model on wake from sleep
-    @StateObject private var prewarmService: ModelPrewarmService
+    private static let cachedMenuBarIcon: NSImage = {
+        let image = (NSImage(named: "menuBarIcon") ?? NSImage()).copy() as? NSImage ?? NSImage()
+        if image.size.width > 0, image.size.height > 0 {
+            let ratio = image.size.height / image.size.width
+            image.size = NSSize(width: 22 / ratio, height: 22)
+        }
+        return image
+    }()
 
     init() {
-        _ = LogExporter.shared
-
         // Disable HTTP response caching — prevents API responses from being stored in Cache.db
         URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
 
@@ -91,23 +88,13 @@ struct VoiceInkApp: App {
         }
 
         container = resolvedContainer
-        DictionaryService.cleanUpDictionaryContent(context: resolvedContainer.mainContext, source: "launch")
 
         // Initialize services with proper sharing of instances
         let aiService = AIService()
-        _aiService = StateObject(wrappedValue: aiService)
-        aiService.refreshOllamaAvailabilityInBackground()
-        Task { @MainActor in
-            await aiService.fetchOpenRouterModelsIfNeededForMigration()
-        }
+        _aiService = State(initialValue: aiService)
 
         let enhancementService = AIEnhancementService(aiService: aiService, modelContext: resolvedContainer.mainContext)
-        _enhancementService = StateObject(wrappedValue: enhancementService)
-        Task {
-            await AutoLearnService.shared.configure(modelContainer: resolvedContainer) { suggestions in
-                AutoLearnSuggestionController.shared.update(suggestions)
-            }
-        }
+        _enhancementService = State(initialValue: enhancementService)
 
         // 1. Create modelsDirectory URL
         let appSupportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -119,7 +106,8 @@ struct VoiceInkApp: App {
         let fluidAudioModelManager = FluidAudioModelManager()
         let transcriptionModelManager = TranscriptionModelManager(
             whisperModelManager: whisperModelManager,
-            fluidAudioModelManager: fluidAudioModelManager
+            fluidAudioModelManager: fluidAudioModelManager,
+            deferInitialModelLoad: true
         )
 
         // 3. Create UI manager
@@ -138,57 +126,67 @@ struct VoiceInkApp: App {
         engine.recorderUIManager = recorderUIManager
 
         // 6. Initialize model state
-        // Migration and refreshAllAvailableModels must run before loadCurrentTranscriptionModel so renamed keys are remapped and imported models are present when restoring the saved selection.
+        // Migration and refreshAllAvailableModels must run before restoring the saved selection so renamed keys are remapped.
         StreamingKeysMigration.run()
         whisperModelManager.createModelsDirectoryIfNeeded()
         whisperModelManager.loadAvailableModels()
         transcriptionModelManager.refreshAllAvailableModels()
-        transcriptionModelManager.loadCurrentTranscriptionModel()
+        if transcriptionModelManager.currentTranscriptionModel == nil {
+            transcriptionModelManager.loadCurrentTranscriptionModel()
+        }
 
         _whisperModelManager = State(initialValue: whisperModelManager)
         _fluidAudioModelManager = State(initialValue: fluidAudioModelManager)
-        _transcriptionModelManager = StateObject(wrappedValue: transcriptionModelManager)
-        _recorderUIManager = StateObject(wrappedValue: recorderUIManager)
+        _transcriptionModelManager = State(initialValue: transcriptionModelManager)
+        _recorderUIManager = State(initialValue: recorderUIManager)
         _engine = State(initialValue: engine)
 
         // 7. Create other services that depend on engine
         let recordingShortcutManager = RecordingShortcutManager(engine: engine, recorderUIManager: recorderUIManager)
-        _recordingShortcutManager = StateObject(wrappedValue: recordingShortcutManager)
+        _recordingShortcutManager = State(initialValue: recordingShortcutManager)
 
         let menuBarManager = MenuBarManager()
         _menuBarManager = StateObject(wrappedValue: menuBarManager)
         menuBarManager.configure(engine: engine)
 
-        let activeWindowService = ActiveWindowService.shared
-        _activeWindowService = StateObject(wrappedValue: activeWindowService)
-
         let prewarmService = ModelPrewarmService(
             transcriptionModelManager: transcriptionModelManager,
-            whisperModelManager: whisperModelManager,
-            modelContext: resolvedContainer.mainContext,
-            fluidAudioService: engine.serviceRegistry.fluidAudioTranscriptionService
+            serviceRegistry: engine.serviceRegistry
         )
-        _prewarmService = StateObject(wrappedValue: prewarmService)
+        _prewarmService = State(initialValue: prewarmService)
 
         appDelegate.menuBarManager = menuBarManager
-        appDelegate.onAppWillTerminate = { [weak whisperModelManager] in
+        appDelegate.onAppWillTerminate = { [weak engine, weak whisperModelManager] in
             Task { @MainActor in
+                await engine?.cleanupResources()
                 whisperModelManager?.unloadModel()
                 AudioCleanupManager.shared.stopAutomaticCleanup()
             }
         }
 
-        // Ensure no lingering recording state from previous runs
-        Task {
-            await recorderUIManager.resetOnLaunch()
-        }
-
-        AppShortcuts.updateAppShortcutParameters()
-
+        // Defer non-critical launch housekeeping until after the app finishes entering idle background mode.
+        let mainContext = resolvedContainer.mainContext
         let statsMigrationTask = SessionMetricMigrationService.shared.runStatsMigrationIfNeeded(
             modelContainer: resolvedContainer)
-        let mainContext = resolvedContainer.mainContext
-        Task { @MainActor in
+        Task(priority: .utility) { @MainActor in
+            // Warm sound players off the first hotkey press.
+            _ = SoundManager.shared
+
+            await AutoLearnService.shared.configure(modelContainer: resolvedContainer) { suggestions in
+                AutoLearnSuggestionController.shared.update(suggestions)
+            }
+
+            // Only probe local Ollama at launch if Ollama is actively selected by user or an enabled mode.
+            let usesOllama = aiService.selectedProvider == .ollama
+                || ModeManager.shared.enabledConfigurations.contains { $0.selectedAIProvider == AIProvider.ollama.rawValue }
+            if usesOllama {
+                aiService.refreshOllamaAvailabilityInBackground()
+            }
+            await aiService.fetchOpenRouterModelsIfNeededForMigration()
+
+            DictionaryService.cleanUpDictionaryContent(context: mainContext, source: "launch")
+            AppShortcuts.updateAppShortcutParameters()
+
             await statsMigrationTask?.value
             TranscriptionAutoCleanupService.shared.startMonitoring(modelContext: mainContext)
 
@@ -377,14 +375,7 @@ struct VoiceInkApp: App {
                 .environmentObject(aiService)
                 .environmentObject(enhancementService)
         } label: {
-            let image: NSImage = {
-                let ratio = $0.size.height / $0.size.width
-                $0.size.height = 22
-                $0.size.width = 22 / ratio
-                return $0
-            }(NSImage(named: "menuBarIcon")!)
-
-            Image(nsImage: image)
+            Image(nsImage: Self.cachedMenuBarIcon)
                 .background(
                     MainWindowRequestBridge(
                         menuBarManager: menuBarManager,

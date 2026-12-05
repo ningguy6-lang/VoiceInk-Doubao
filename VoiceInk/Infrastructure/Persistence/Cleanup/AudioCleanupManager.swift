@@ -18,13 +18,15 @@ final class AudioCleanupManager {
         cleanupTimer?.invalidate()
         self.modelContext = modelContext
 
-        // Schedule regular cleanup
-        cleanupTimer = Timer.scheduledTimer(withTimeInterval: cleanupCheckInterval, repeats: true) { [weak self] _ in
+        // Schedule regular cleanup with generous tolerance so macOS can coalesce timers for App Nap.
+        let timer = Timer.scheduledTimer(withTimeInterval: cleanupCheckInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, let modelContext = self.modelContext else { return }
                 await self.runAutomaticCleanupIfNeeded(modelContext: modelContext)
             }
         }
+        timer.tolerance = 3600
+        cleanupTimer = timer
     }
 
     /// Run automatic cleanup once if it is due. This is safe to call on app/window appear.

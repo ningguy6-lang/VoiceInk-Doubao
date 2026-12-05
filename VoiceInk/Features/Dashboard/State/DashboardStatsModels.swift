@@ -470,6 +470,13 @@ final class DashboardStatsCache: @unchecked Sendable {
         return metadata
     }
 
+    func releaseInMemoryCache() {
+        lock.lock()
+        summary = nil
+        snapshotMetadata = nil
+        lock.unlock()
+    }
+
     func markStale() {
         snapshotStore.markStale()
 

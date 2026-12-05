@@ -177,7 +177,6 @@ class WindowManager: NSObject {
         guard let window = resolveMainWindow() else {
             Task { @MainActor in
                 MainWindowLifecycle.shared.markClosed()
-                ModeFormWarmupStore.shared.releaseTransientCaches()
             }
             return
         }
@@ -272,6 +271,8 @@ extension WindowManager: NSWindowDelegate {
             Task { @MainActor in
                 MainWindowLifecycle.shared.markClosed()
                 ModeFormWarmupStore.shared.releaseTransientCaches()
+                TriggerAppIconCache.shared.clear()
+                DashboardStatsCache.shared.releaseInMemoryCache()
                 URLCache.shared.removeAllCachedResponses()
             }
             AppPresentationPolicy.restoreAccessoryIfNeededAfterUserFacingWindowClosed()

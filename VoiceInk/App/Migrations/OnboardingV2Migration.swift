@@ -9,7 +9,9 @@ enum OnboardingV2Migration {
     private static let activeConfigurationIdKey = "activeConfigurationId"
 
     static func prepareIfNeeded(defaults: UserDefaults = .standard) {
-        defaults.removeObject(forKey: legacyCompletedKey)
+        if defaults.object(forKey: legacyCompletedKey) != nil {
+            defaults.removeObject(forKey: legacyCompletedKey)
+        }
 
         guard !defaults.bool(forKey: completedKey),
             !defaults.bool(forKey: preparedKey)

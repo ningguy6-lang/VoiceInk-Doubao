@@ -55,11 +55,6 @@ enum ConfigurationMode: Hashable {
     }
 }
 
-enum ConfigurationType {
-    case application
-    case website
-}
-
 struct ModeView: View {
     @StateObject private var modeManager = ModeManager.shared
     @StateObject private var modeWarmupStore = ModeFormWarmupStore.shared
@@ -542,16 +537,5 @@ private struct ModeRailCard: View {
         .onHover { hovering in
             isHovering = hovering
         }
-    }
-}
-
-struct SectionHeader: View {
-    let title: LocalizedStringKey
-
-    var body: some View {
-        Text(title)
-            .font(.system(size: 16, weight: .bold))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 8)
     }
 }

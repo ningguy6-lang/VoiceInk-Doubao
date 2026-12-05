@@ -4,6 +4,8 @@ import Foundation
 enum StreamingKeysMigration {
     // Run before services load model selections or decode saved modes.
     static func migrateSonioxV6(defaults: UserDefaults = .standard) {
+        let migrationFlag = "soniox-v6-models-migrated"
+        guard !defaults.bool(forKey: migrationFlag) else { return }
         // The catalog has one entry for both async and realtime; the realtime toggle
         // selects stt-rt-v6 when recording starts.
         let legacyModels: Set<String> = ["stt-async-v5", "stt-rt-v5"]
@@ -31,6 +33,7 @@ enum StreamingKeysMigration {
                 defaults.set(updated, forKey: key)
             }
         }
+        defaults.set(true, forKey: migrationFlag)
     }
 
     static func run() {

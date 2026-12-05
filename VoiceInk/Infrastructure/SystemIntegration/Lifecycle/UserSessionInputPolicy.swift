@@ -68,10 +68,8 @@ enum UserSessionInputPolicy {
         private let workspaceCenter = NSWorkspace.shared.notificationCenter
         private let distributedCenter = DistributedNotificationCenter.default()
         private var workspaceObservers: [NSObjectProtocol] = []
-        private let refreshTimer: DispatchSourceTimer
 
         override init() {
-            refreshTimer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
             super.init()
             // Receive lock changes even while VoiceInk is inactive.
             for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
@@ -92,15 +90,18 @@ enum UserSessionInputPolicy {
                 }
                 ShortcutDiagnostics.notice("session event=resigned-active")
             })
-            workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
-                ShortcutDiagnostics.notice("session event=became-active action=refresh")
-                self?.refresh()
-            })
+            // Event-driven refresh on console activation and wake instead of a 10s idle polling timer.
+            for (name, label) in [
+                (NSWorkspace.sessionDidBecomeActiveNotification, "became-active"),
+                (NSWorkspace.didWakeNotification, "system-wake"),
+                (NSWorkspace.screensDidWakeNotification, "screens-wake"),
+            ] {
+                workspaceObservers.append(workspaceCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    ShortcutDiagnostics.notice("session event=\(label) action=refresh")
+                    self?.refresh()
+                })
+            }
             refresh()
-            // Reconcile missed notifications off the tap thread.
-            refreshTimer.schedule(deadline: .now() + 10, repeating: 10, leeway: .seconds(1))
-            refreshTimer.setEventHandler { [weak self] in self?.refresh() }
-            refreshTimer.resume()
         }
 
         var allowsInput: Bool { state.withLock { $0.allowsInput } }
@@ -146,7 +147,6 @@ enum UserSessionInputPolicy {
         }
 
         deinit {
-            refreshTimer.cancel()
             for observer in workspaceObservers { workspaceCenter.removeObserver(observer) }
             distributedCenter.removeObserver(self)
         }

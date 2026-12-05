@@ -97,6 +97,7 @@ final class ModeFormWarmupStore: ObservableObject {
     private var notificationObservers: [NSObjectProtocol] = []
     private var pendingSnapshotRefresh: DispatchWorkItem?
     private var hasSnapshot = false
+    private var observersInstalled = false
 
     private init() {}
 
@@ -118,7 +119,7 @@ final class ModeFormWarmupStore: ObservableObject {
         self.enhancementService = enhancementService
         self.transcriptionModelManager = transcriptionModelManager
 
-        if dependenciesChanged {
+        if dependenciesChanged || !observersInstalled {
             installChangeObservers()
         }
 
@@ -159,10 +160,14 @@ final class ModeFormWarmupStore: ObservableObject {
         refreshInstalledApps()
     }
 
-    /// Releases transient UI caches (app bundle catalog & snapshot) when the main window closes.
+    /// Releases transient UI caches and suspends background observers when the main window closes.
     func releaseTransientCaches() {
         pendingSnapshotRefresh?.cancel()
         pendingSnapshotRefresh = nil
+        cancellables.removeAll()
+        notificationObservers.forEach(NotificationCenter.default.removeObserver)
+        notificationObservers.removeAll()
+        observersInstalled = false
         installedApps = []
         isLoadingInstalledApps = false
         snapshot = .empty
@@ -188,6 +193,7 @@ final class ModeFormWarmupStore: ObservableObject {
         cancellables.removeAll()
         notificationObservers.forEach(NotificationCenter.default.removeObserver)
         notificationObservers.removeAll()
+        observersInstalled = true
 
         aiService?.objectWillChange
             .sink { [weak self] _ in
