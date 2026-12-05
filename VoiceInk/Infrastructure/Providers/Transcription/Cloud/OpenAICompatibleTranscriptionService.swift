@@ -1,6 +1,19 @@
 import Foundation
 
 class OpenAICompatibleTranscriptionService {
+    // Dedicated long-lived ephemeral session: reuses HTTP/2 + TLS 1.3 connections across dictations
+    // without persisting Alt-Svc/cookies/caches to disk (avoiding VPN QUIC/HTTP3 blackholing).
+    private static let sharedSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.waitsForConnectivity = false
+        config.httpMaximumConnectionsPerHost = 4
+        return URLSession(configuration: config)
+    }()
+
     func transcribe(
         audioURL: URL, model: CustomCloudModel, context: TranscriptionRequestContext, timeout: TimeInterval
     ) async throws -> String {
@@ -19,12 +32,13 @@ class OpenAICompatibleTranscriptionService {
 
         let body = try buildRequestBody(
             audioURL: audioURL, modelName: model.modelName, boundary: boundary, context: context)
-        // Ephemeral session per request: the shared session persists Alt-Svc and upgrades
-        // new connections to HTTP/3, but QUIC bulk uploads blackhole behind VPNs that drop
-        // full-size UDP datagrams (e.g. GlobalProtect), timing out large audio uploads.
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.upload(for: request, from: body)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await Self.sharedSession.upload(for: request, from: body)
+        } catch let error as URLError where error.code == .networkConnectionLost {
+            try Task.checkCancellation()
+            (data, response) = try await Self.sharedSession.upload(for: request, from: body)
+        }
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw CloudTranscriptionError.networkError(URLError(.badServerResponse))

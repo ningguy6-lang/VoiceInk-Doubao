@@ -77,7 +77,7 @@ struct DoubaoProvider: CloudProvider {
         config.httpShouldSetCookies = false
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.waitsForConnectivity = false
-        config.httpMaximumConnectionsPerHost = 2
+        config.httpMaximumConnectionsPerHost = 6
         return URLSession(configuration: config)
     }()
 
@@ -381,6 +381,7 @@ struct DoubaoProvider: CloudProvider {
         let pollStart = Date()
         var pollAttempt = 0
         var busyRetries = 0
+        var skipNextPollSleep = false
 
         while true {
             try Task.checkCancellation()
@@ -390,15 +391,19 @@ struct DoubaoProvider: CloudProvider {
                 throw CloudTranscriptionError.networkError(URLError(.timedOut))
             }
 
-            let elapsed = Date().timeIntervalSince(pollStart)
-            let pollInterval = Self.pollIntervalNanoseconds(
-                forAttempt: pollAttempt,
-                elapsed: elapsed,
-                audioDurationSeconds: audioDurationSeconds
-            )
-            let maxSleepNs = UInt64(min(remaining, 2.0) * 1_000_000_000)
-            try await Task.sleep(nanoseconds: min(pollInterval, maxSleepNs))
-            try Task.checkCancellation()
+            if skipNextPollSleep {
+                skipNextPollSleep = false
+            } else {
+                let elapsed = Date().timeIntervalSince(pollStart)
+                let pollInterval = Self.pollIntervalNanoseconds(
+                    forAttempt: pollAttempt,
+                    elapsed: elapsed,
+                    audioDurationSeconds: audioDurationSeconds
+                )
+                let maxSleepNs = UInt64(min(remaining, 2.0) * 1_000_000_000)
+                try await Task.sleep(nanoseconds: min(pollInterval, maxSleepNs))
+                try Task.checkCancellation()
+            }
 
             pollAttempt += 1
 
@@ -447,7 +452,8 @@ struct DoubaoProvider: CloudProvider {
             case "55000031":
                 busyRetries += 1
                 if busyRetries <= 3 {
-                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                    skipNextPollSleep = true
                     continue
                 }
                 throw CloudTranscriptionError.apiRequestFailed(
@@ -631,7 +637,7 @@ struct DoubaoProvider: CloudProvider {
     ) -> UInt64 {
         if attempt == 0 {
             let clampedDuration = max(0, audioDurationSeconds)
-            let initialSeconds = min(max(0.20 + 0.035 * clampedDuration, 0.20), 1.20)
+            let initialSeconds = min(max(0.15 + 0.025 * clampedDuration, 0.15), 0.85)
             return UInt64(initialSeconds * 1_000_000_000)
         }
 

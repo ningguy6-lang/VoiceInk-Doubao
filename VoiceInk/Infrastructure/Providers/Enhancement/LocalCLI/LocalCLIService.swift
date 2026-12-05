@@ -120,7 +120,8 @@ final class LocalCLIService {
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                process.arguments = ["-lc", commandTemplate]
+                // Preferred PATH is already resolved once and cached; avoid login-shell (.zprofile) overhead per call.
+                process.arguments = ["-c", commandTemplate]
 
                 var environment = ProcessInfo.processInfo.environment
                 environment["PATH"] = ShellCommandEnvironment.preferredPATH(fallback: environment["PATH"])
@@ -139,9 +140,42 @@ final class LocalCLIService {
                 process.standardOutput = outputPipe
                 process.standardError = errorPipe
 
+                let ioLock = NSLock()
+                var stdoutBuffer = Data()
+                var stderrBuffer = Data()
+
+                outputPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    guard !chunk.isEmpty else {
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    ioLock.lock()
+                    stdoutBuffer.append(chunk)
+                    ioLock.unlock()
+                }
+                errorPipe.fileHandleForReading.readabilityHandler = { handle in
+                    let chunk = handle.availableData
+                    guard !chunk.isEmpty else {
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    ioLock.lock()
+                    stderrBuffer.append(chunk)
+                    ioLock.unlock()
+                }
+
+                // Register terminationHandler BEFORE process.run() to prevent missed-exit hangs.
+                let semaphore = DispatchSemaphore(value: 0)
+                process.terminationHandler = { _ in
+                    semaphore.signal()
+                }
+
                 do {
                     try process.run()
                 } catch {
+                    outputPipe.fileHandleForReading.readabilityHandler = nil
+                    errorPipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(throwing: LocalCLIError.executionFailed(error.localizedDescription))
                     return
                 }
@@ -153,23 +187,28 @@ final class LocalCLIService {
                     try? inputPipe.fileHandleForWriting.close()
                 }
 
-                let semaphore = DispatchSemaphore(value: 0)
-                process.terminationHandler = { _ in
-                    semaphore.signal()
-                }
-
                 let waitResult = semaphore.wait(timeout: .now() + timeout)
                 if waitResult == .timedOut {
                     if process.isRunning {
                         process.terminate()
                         _ = semaphore.wait(timeout: .now() + 2)
                     }
+                    outputPipe.fileHandleForReading.readabilityHandler = nil
+                    errorPipe.fileHandleForReading.readabilityHandler = nil
                     continuation.resume(throwing: LocalCLIError.timeout(seconds: timeout))
                     return
                 }
 
-                let stdoutData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let stderrData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+                outputPipe.fileHandleForReading.readabilityHandler = nil
+                errorPipe.fileHandleForReading.readabilityHandler = nil
+                let remainingStdout = outputPipe.fileHandleForReading.readDataToEndOfFile()
+                let remainingStderr = errorPipe.fileHandleForReading.readDataToEndOfFile()
+                ioLock.lock()
+                stdoutBuffer.append(remainingStdout)
+                stderrBuffer.append(remainingStderr)
+                let stdoutData = stdoutBuffer
+                let stderrData = stderrBuffer
+                ioLock.unlock()
 
                 let stdout = Self.cleanOutput(String(data: stdoutData, encoding: .utf8) ?? "")
                 let stderr = Self.cleanOutput(String(data: stderrData, encoding: .utf8) ?? "")

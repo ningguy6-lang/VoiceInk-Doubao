@@ -25,6 +25,12 @@ enum SelectedTextReading: Sendable {
     case text(String), empty, unavailable
 }
 
+enum SelectionMenuCopyLookup: Sendable {
+    case enabled(@MainActor @Sendable () -> Bool)
+    case disabled
+    case notFound
+}
+
 /// System access is supplied separately so regression tests never send keys or
 /// access the user's clipboard. Production and tests run the same capture logic.
 @MainActor
@@ -36,8 +42,8 @@ struct SelectedTextCaptureEnvironment {
     var postCopy: (pid_t) -> Bool
     var uptime: () -> TimeInterval
     var waitForClipboardChange: () async -> Void
-    var copyWait: TimeInterval = 0.5
-    var findMenuCopy: (pid_t) async -> (@MainActor () -> Bool)? = { _ in nil }
+    var copyWait: TimeInterval = 0.18
+    var findMenuCopy: (pid_t) async -> SelectionMenuCopyLookup = { _ in .notFound }
 
     static var live: Self {
         Self(
@@ -57,10 +63,17 @@ struct SelectedTextCaptureEnvironment {
             uptime: { ProcessInfo.processInfo.systemUptime },
             waitForClipboardChange: { try? await Task.sleep(for: .milliseconds(10)) },
             findMenuCopy: { pid in
-                guard let menuCopy = await Task.detached(priority: .userInitiated, operation: {
+                let result = await Task.detached(priority: .userInitiated) {
                     SelectionMenuCopy.find(processID: pid)
-                }).value else { return nil }
-                return { menuCopy.press() }
+                }.value
+                switch result {
+                case .enabled(let menuCopy):
+                    return .enabled({ menuCopy.press() })
+                case .disabled:
+                    return .disabled
+                case .notFound:
+                    return .notFound
+                }
             }
         )
     }
@@ -124,8 +137,18 @@ final class SelectedTextCapture {
             guard !copyInProgress else { return nil }
             copyInProgress = true
             defer { copyInProgress = false }
-            let menuCopy = await environment.findMenuCopy(pid)
+            let menuCopyLookup = await environment.findMenuCopy(pid)
             guard !cancellation.withLock({ $0 }), environment.frontmostProcessID() == pid else { return nil }
+            let menuCopy: (@MainActor () -> Bool)?
+            switch menuCopyLookup {
+            case .enabled(let press):
+                menuCopy = press
+            case .disabled:
+                // Edit > Copy is explicitly disabled, so nothing is selected — abort without posting Cmd+C or sleeping.
+                return nil
+            case .notFound:
+                menuCopy = nil
+            }
             let initialCount = pasteboard.changeCount
             guard let saved = pasteboard.capture(), pasteboard.changeCount == initialCount else { return nil }
 
@@ -205,28 +228,36 @@ struct SelectionMenuCopy: @unchecked Sendable {
     private static let lookupWait: TimeInterval = 0.1
     private static let messagingWait: Float = 0.02
 
-    static func find(processID: pid_t) -> Self? {
+    enum FindResult: Sendable {
+        case enabled(SelectionMenuCopy)
+        case disabled
+        case notFound
+    }
+
+    static func find(processID: pid_t) -> FindResult {
         let lookup = Lookup(deadline: ProcessInfo.processInfo.systemUptime + lookupWait)
         let app = AXUIElementCreateApplication(processID)
         guard let menuBar = lookup.element(kAXMenuBarAttribute, from: app),
             let edit = lookup.children(of: menuBar).first(where: {
                 lookup.attribute(kAXTitleAttribute, from: $0) as? String == "Edit"
             })
-        else { return nil }
+        else { return .notFound }
 
         // Follow Edit > Copy directly. Localized or custom menus keep using the
         // layout-aware shortcut rather than searching the entire menu tree.
         for menu in lookup.children(of: edit) {
             for item in lookup.children(of: menu) {
+                guard ProcessInfo.processInfo.systemUptime < lookup.deadline else { return .notFound }
                 guard lookup.attribute(kAXTitleAttribute, from: item) as? String == "Copy",
-                    lookup.attribute(kAXRoleAttribute, from: item) as? String == kAXMenuItemRole,
-                    lookup.attribute(kAXEnabledAttribute, from: item) as? Bool == true,
-                    ProcessInfo.processInfo.systemUptime < lookup.deadline
+                    lookup.attribute(kAXRoleAttribute, from: item) as? String == kAXMenuItemRole
                 else { continue }
-                return Self(element: item)
+                if let enabled = lookup.attribute(kAXEnabledAttribute, from: item) as? Bool {
+                    return enabled ? .enabled(Self(element: item)) : .disabled
+                }
+                return .notFound
             }
         }
-        return nil
+        return .notFound
     }
 
     @MainActor
@@ -271,16 +302,39 @@ struct SelectionMenuCopy: @unchecked Sendable {
 
 /// Creates Cmd+C events without posting them.
 enum SelectionCopyShortcut {
+    private static let cachedKeyCode = OSAllocatedUnfairLock<(sourceID: String, keyboardType: UInt32, keyCode: CGKeyCode)?>(
+        initialState: nil
+    )
+
     static func makeEvents() -> [CGEvent]? {
-        let sources = [
-            TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
-            TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-        ]
-        let keyCode = sources.compactMap { $0 }.lazy.compactMap { source -> CGKeyCode? in
-            guard let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-            let layoutData = Unmanaged<CFData>.fromOpaque(data).takeUnretainedValue()
-            return copyKeyCode(layoutData: layoutData, keyboardType: UInt32(LMGetKbdType()))
-        }.first
+        let keyboardType = UInt32(LMGetKbdType())
+        let currentSource = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
+        let currentSourceID: String? = currentSource.flatMap { source in
+            guard let idRef = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+            return Unmanaged<CFString>.fromOpaque(idRef).takeUnretainedValue() as String
+        }
+
+        let keyCode: CGKeyCode?
+        if let currentSourceID,
+            let cached = cachedKeyCode.withLock({ $0 }),
+            cached.sourceID == currentSourceID && cached.keyboardType == keyboardType
+        {
+            keyCode = cached.keyCode
+        } else {
+            let sources = [
+                currentSource,
+                TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
+            ]
+            let resolved = sources.compactMap { $0 }.lazy.compactMap { source -> CGKeyCode? in
+                guard let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+                let layoutData = Unmanaged<CFData>.fromOpaque(data).takeUnretainedValue()
+                return copyKeyCode(layoutData: layoutData, keyboardType: keyboardType)
+            }.first
+            if let currentSourceID, let resolved {
+                cachedKeyCode.withLock { $0 = (currentSourceID, keyboardType, resolved) }
+            }
+            keyCode = resolved
+        }
         guard let keyCode else { return nil }
         let source = CGEventSource(stateID: .privateState)
         guard let commandDown = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: true),

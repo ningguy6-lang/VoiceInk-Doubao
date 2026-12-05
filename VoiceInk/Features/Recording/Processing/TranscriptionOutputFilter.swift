@@ -1,25 +1,30 @@
 import Foundation
+import os
 
 struct TranscriptionOutputFilter {
-    private static let hallucinationPatterns = [
+    private static let tagBlockRegex = try? NSRegularExpression(
+        pattern: #"<([A-Za-z][A-Za-z0-9:_-]*)[^>]*>[\s\S]*?</\1>"#
+    )
+    private static let hallucinationRegexes: [NSRegularExpression] = [
         #"\[.*?\]"#,  // []
         #"\(.*?\)"#,  // ()
         #"\{.*?\}"#,  // {}
-    ]
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+    private static let horizontalWhitespaceRegex = try? NSRegularExpression(pattern: #"[ \t]{2,}"#)
 
     static func filter(_ text: String, language: String? = nil) -> String {
+        guard !text.isEmpty else { return "" }
         var filteredText = text
 
         // Remove <TAG>...</TAG> blocks
-        let tagBlockPattern = #"<([A-Za-z][A-Za-z0-9:_-]*)[^>]*>[\s\S]*?</\1>"#
-        if let regex = try? NSRegularExpression(pattern: tagBlockPattern) {
+        if filteredText.contains("<"), let regex = tagBlockRegex {
             let range = NSRange(filteredText.startIndex..., in: filteredText)
             filteredText = regex.stringByReplacingMatches(in: filteredText, options: [], range: range, withTemplate: "")
         }
 
         // Remove bracketed hallucinations
-        for pattern in hallucinationPatterns {
-            if let regex = try? NSRegularExpression(pattern: pattern) {
+        if filteredText.contains("[") || filteredText.contains("(") || filteredText.contains("{") {
+            for regex in hallucinationRegexes {
                 let range = NSRange(filteredText.startIndex..., in: filteredText)
                 filteredText = regex.stringByReplacingMatches(
                     in: filteredText, options: [], range: range, withTemplate: "")
@@ -31,7 +36,10 @@ struct TranscriptionOutputFilter {
         )
 
         // Normalize horizontal whitespace without flattening paragraphs or lists.
-        filteredText = filteredText.replacingOccurrences(of: #"[ \t]{2,}"#, with: " ", options: .regularExpression)
+        if let regex = horizontalWhitespaceRegex {
+            let range = NSRange(filteredText.startIndex..., in: filteredText)
+            filteredText = regex.stringByReplacingMatches(in: filteredText, options: [], range: range, withTemplate: " ")
+        }
         filteredText = filteredText.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return filteredText
@@ -48,9 +56,30 @@ private enum FillerWordCleanup {
         "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "vs", "etc", "inc", "ltd", "co",
         "e.g", "i.e", "a.m", "p.m", "no", "fig", "st",
     ]
+    private static let numberedListPrefixRegex = try? NSRegularExpression(pattern: #"^\d+[.)]$"#)
+    private static let cachedFillerRegexes = OSAllocatedUnfairLock<(key: Set<String>, regexes: [NSRegularExpression])?>(
+        initialState: nil
+    )
+
+    private static func compiledRegexes(for fillers: [String]) -> [NSRegularExpression] {
+        let key = Set(fillers)
+        if let cached = cachedFillerRegexes.withLock({ $0 }), cached.key == key {
+            return cached.regexes
+        }
+        let compiled: [NSRegularExpression] = key.compactMap { filler in
+            let words = filler.split(whereSeparator: { $0.isWhitespace })
+            guard !words.isEmpty else { return nil }
+            let phrase = words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[ \\t]+")
+            return try? NSRegularExpression(pattern: "\\b\(phrase)\\b", options: .caseInsensitive)
+        }
+        cachedFillerRegexes.withLock { $0 = (key, compiled) }
+        return compiled
+    }
 
     static func remove(from text: String, fillers: [String], language: String?) -> String {
         guard !fillers.isEmpty, !text.isEmpty else { return text }
+        let regexes = compiledRegexes(for: fillers)
+        guard !regexes.isEmpty else { return text }
         let characters = Array(text)
         let protected = protectedCharacters(in: characters)
         // Regex ranges use UTF-16 offsets. Map once instead of walking the string for every match.
@@ -62,12 +91,9 @@ private enum FillerWordCleanup {
         }
         offsets[offset] = characters.count
         var removed = [Bool](repeating: false, count: characters.count)
-        for filler in Set(fillers) {
-            let words = filler.split(whereSeparator: { $0.isWhitespace })
-            guard !words.isEmpty else { continue }
-            let phrase = words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[ \\t]+")
-            guard let regex = try? NSRegularExpression(pattern: "\\b\(phrase)\\b", options: .caseInsensitive) else { continue }
-            regex.enumerateMatches(in: text, range: NSRange(location: 0, length: offset)) { match, _, _ in
+        let fullRange = NSRange(location: 0, length: offset)
+        for regex in regexes {
+            regex.enumerateMatches(in: text, range: fullRange) { match, _, _ in
                 guard let range = match?.range else { return }
                 let start = offsets[range.location]
                 let end = offsets[NSMaxRange(range)]
@@ -198,7 +224,10 @@ private enum FillerWordCleanup {
         let line = context.split(whereSeparator: { $0.isNewline }).last.map(String.init) ?? context
         let trimmedLine = line.trimmingCharacters(in: .whitespaces)
         if ["-", "*", "•"].contains(trimmedLine)
-            || trimmedLine.range(of: #"^\d+[.)]$"#, options: .regularExpression) != nil { return true }
+            || numberedListPrefixRegex?.firstMatch(
+                in: trimmedLine,
+                range: NSRange(trimmedLine.startIndex..., in: trimmedLine)
+            ) != nil { return true }
         if sentenceEndings.contains(output[end - 1]) { return true }
         guard output[end - 1] == ".", end < 2 || output[end - 2] != "." else { return false }
         let token = context.dropLast().split(whereSeparator: { $0.isWhitespace || openingQuotes.contains($0) }).last.map(String.init) ?? ""

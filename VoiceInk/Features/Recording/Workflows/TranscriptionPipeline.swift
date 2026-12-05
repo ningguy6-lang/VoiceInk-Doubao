@@ -70,6 +70,7 @@ class TranscriptionPipeline {
     func run(
         transcription: Transcription,
         audioURL: URL,
+        recordedDuration: TimeInterval? = nil,
         transcriptionConfiguration: TranscriptionRuntimeConfiguration,
         formattingConfiguration resolveFormattingConfiguration: @escaping () -> TranscriptionFormattingConfiguration,
         session: TranscriptionSession?,
@@ -88,7 +89,9 @@ class TranscriptionPipeline {
         onDismiss: @escaping () async -> Void,
         assistant: AssistantHooks = .inactive
     ) async {
+        var prefetchedSelectedTextTask: Task<String?, Never>?
         defer {
+            prefetchedSelectedTextTask?.cancel()
             cancelContextCapture()
             vocabularyPreparation.finish()
         }
@@ -129,6 +132,28 @@ class TranscriptionPipeline {
         }
 
         do {
+            // Overlap selected-text capture with transcription so AX/Copy lookup finishes
+            // while ASR is in flight instead of adding serial latency afterward.
+            if !assistant.isFollowUp, let enhancementService {
+                let shouldPrefetchSelection: Bool
+                if instructionSplit.splitTimestamp != nil {
+                    shouldPrefetchSelection = instructionEnhancementConfiguration()?.useSelectedTextContext == true
+                } else if let currentEnhancement = enhancementConfiguration(),
+                    currentEnhancement.isEnabled,
+                    currentEnhancement.useSelectedTextContext,
+                    enhancementService.isConfigured(for: currentEnhancement)
+                {
+                    shouldPrefetchSelection = true
+                } else {
+                    shouldPrefetchSelection = false
+                }
+                if shouldPrefetchSelection {
+                    prefetchedSelectedTextTask = Task { @MainActor in
+                        await SelectedTextService.fetchSelectedText(isEnabled: true)
+                    }
+                }
+            }
+
             let transcriptionVocabulary = vocabularyPreparation.current
             let transcriptionStart = Date()
             var text: String
@@ -226,7 +251,12 @@ class TranscriptionPipeline {
             text = WordReplacementService.shared.applyReplacements(to: text, using: modelContext)
             let cleanedText = text
 
-            let actualDuration = await AudioFileMetadata.duration(for: audioURL)
+            let actualDuration: TimeInterval
+            if let recordedDuration, recordedDuration > 0 {
+                actualDuration = recordedDuration
+            } else {
+                actualDuration = await AudioFileMetadata.duration(for: audioURL)
+            }
 
             if let instructionSegment = splitInstructionText {
                 transcription.text = cleanedText.isEmpty
@@ -262,9 +292,18 @@ class TranscriptionPipeline {
                             await finishCanceledTranscription()
                             return
                         }
-                        let selectedText = await SelectedTextService.fetchSelectedText(
-                            isEnabled: resolvedInstructionConfig.useSelectedTextContext || cleanedText.isEmpty
-                        )
+                        let needsSelectedText = resolvedInstructionConfig.useSelectedTextContext || cleanedText.isEmpty
+                        let selectedText: String?
+                        if needsSelectedText {
+                            if let prefetchedSelectedTextTask {
+                                selectedText = await prefetchedSelectedTextTask.value
+                            } else {
+                                selectedText = await SelectedTextService.fetchSelectedText(isEnabled: true)
+                            }
+                        } else {
+                            prefetchedSelectedTextTask?.cancel()
+                            selectedText = nil
+                        }
                         if Task.isCancelled || shouldCancel() {
                             await finishCanceledTranscription()
                             return
@@ -365,9 +404,17 @@ class TranscriptionPipeline {
                             await finishCanceledTranscription()
                             return
                         }
-                        let selectedText = await SelectedTextService.fetchSelectedText(
-                            isEnabled: resolvedEnhancementConfiguration.useSelectedTextContext
-                        )
+                        let selectedText: String?
+                        if resolvedEnhancementConfiguration.useSelectedTextContext {
+                            if let prefetchedSelectedTextTask {
+                                selectedText = await prefetchedSelectedTextTask.value
+                            } else {
+                                selectedText = await SelectedTextService.fetchSelectedText(isEnabled: true)
+                            }
+                        } else {
+                            prefetchedSelectedTextTask?.cancel()
+                            selectedText = nil
+                        }
                         if Task.isCancelled || shouldCancel() {
                             await finishCanceledTranscription()
                             return
@@ -522,7 +569,9 @@ class TranscriptionPipeline {
         // Cancel any single-segment streaming session since we transcribe the two clean WAV slices in parallel.
         trailingSession?.cancel()
 
-        let segments = try AudioFileSlicer.sliceWAV(at: audioURL, splitAtSeconds: splitTimestamp)
+        let segments = try await Task.detached(priority: .userInitiated) {
+            try AudioFileSlicer.sliceWAV(at: audioURL, splitAtSeconds: splitTimestamp)
+        }.value
         defer { segments.cleanupTemporaryFiles() }
 
         let requestContext = configuration.requestContext.withVocabulary(vocabulary)

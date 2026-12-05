@@ -53,10 +53,10 @@ enum DoubaoSAUCProtocol {
     }
 
     static func buildAudioRequest(sequence: Int32, audioData: Data, isLast: Bool) -> Data {
-        let (body, compression): (Data, UInt8) =
-            audioData.isEmpty
-            ? (Data(), compressionNone)
-            : compressIfPossible(audioData)
+        // Raw 16-bit PCM is high-entropy and barely compresses under zlib level 6;
+        // sending uncompressed audio eliminates per-chunk deflateInit2/deflate/deflateEnd overhead.
+        let body = audioData
+        let compression = compressionNone
 
         let flags: UInt8 = isLast ? negWithSequenceFlag : posSequenceFlag
         let wireSequence: Int32 = isLast ? -abs(sequence) : abs(sequence)
@@ -368,9 +368,15 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
             self.pcmBuffer.append(data)
 
             var frames: [(Int32, Data)] = []
+            // During catch-up drain after connect, coalesce up to 500ms (16 KB) per frame
+            // to flush buffered startup audio in 1-2 WebSocket sends instead of many small awaits.
+            let maxBurstBytes = Self.targetChunkBytes * 5
             while self.pcmBuffer.count >= Self.targetChunkBytes {
-                let slice = Data(self.pcmBuffer.prefix(Self.targetChunkBytes))
-                self.pcmBuffer.removeFirst(Self.targetChunkBytes)
+                let takeBytes = self.pcmBuffer.count >= Self.targetChunkBytes * 2
+                    ? min(self.pcmBuffer.count - (self.pcmBuffer.count % Self.targetChunkBytes), maxBurstBytes)
+                    : Self.targetChunkBytes
+                let slice = Data(self.pcmBuffer.prefix(takeBytes))
+                self.pcmBuffer.removeFirst(takeBytes)
                 let seq = self.nextSequence
                 self.nextSequence += 1
                 frames.append((seq, slice))

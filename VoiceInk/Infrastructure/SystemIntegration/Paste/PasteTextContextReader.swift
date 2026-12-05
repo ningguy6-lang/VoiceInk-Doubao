@@ -21,7 +21,11 @@ final class PasteTextContextReader: @unchecked Sendable {
                 let reader = AccessibilityTextReader(messagingTimeout: 0.03, fieldMessagingTimeout: 0.03, readBudget: 0.25)
                 let app = AXUIElementCreateApplication(processID)
                 defer { reader.restoreWebAccessibility(processID: processID, appElement: app) }
-                let readings = reader.focusedReadings(processID: processID, includeSystemFocus: false)
+                let readings = reader.focusedReadings(
+                    processID: processID,
+                    includeSystemFocus: false,
+                    skipMarkersWhenNativeHasSelection: true
+                )
                 let snapshots = readings.compactMap { reading -> Snapshot? in
                     guard let selection = reading.selection,
                         let context = SmartPunctuation.Context(text: reading.fieldText, selection: selection)

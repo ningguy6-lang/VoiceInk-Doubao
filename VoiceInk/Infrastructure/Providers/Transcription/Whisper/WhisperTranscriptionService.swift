@@ -80,13 +80,44 @@ class WhisperTranscriptionService: TranscriptionService {
     }
 
     private func readAudioSamples(_ url: URL) throws -> [Float] {
-        let data = try Data(contentsOf: url)
-        let floats = stride(from: 44, to: data.count, by: 2).map {
-            return data[$0..<$0 + 2].withUnsafeBytes {
-                let short = Int16(littleEndian: $0.load(as: Int16.self))
-                return max(-1.0, min(Float(short) / 32767.0, 1.0))
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard data.count > 44 else { return [] }
+        return data.withUnsafeBytes { raw in
+            // Locate actual `data` chunk payload (handles non-44-byte WAV headers cleanly too).
+            var payloadStart = 44
+            var payloadCount = data.count - 44
+            if raw.count >= 44,
+                raw[0] == 0x52, raw[1] == 0x49, raw[2] == 0x46, raw[3] == 0x46,
+                raw[8] == 0x57, raw[9] == 0x41, raw[10] == 0x56, raw[11] == 0x45
+            {
+                var cursor = 12
+                while cursor + 8 <= raw.count {
+                    let size = Int(
+                        UInt32(raw[cursor + 4])
+                            | (UInt32(raw[cursor + 5]) << 8)
+                            | (UInt32(raw[cursor + 6]) << 16)
+                            | (UInt32(raw[cursor + 7]) << 24)
+                    )
+                    let chunkStart = cursor + 8
+                    if raw[cursor] == 0x64, raw[cursor + 1] == 0x61, raw[cursor + 2] == 0x74, raw[cursor + 3] == 0x61 {
+                        payloadStart = chunkStart
+                        payloadCount = min(max(0, size), raw.count - chunkStart)
+                        break
+                    }
+                    guard size >= 0, chunkStart + size <= raw.count else { break }
+                    cursor = chunkStart + size + (size & 1)
+                }
             }
+
+            let sampleCount = payloadCount / 2
+            guard sampleCount > 0, let base = raw.baseAddress else { return [] }
+            let scale: Float = 1.0 / 32767.0
+            var floats = [Float](repeating: 0, count: sampleCount)
+            for i in 0..<sampleCount {
+                let sample = base.loadUnaligned(fromByteOffset: payloadStart + i * 2, as: Int16.self)
+                floats[i] = max(-1.0, min(Float(Int16(littleEndian: sample)) * scale, 1.0))
+            }
+            return floats
         }
-        return floats
     }
 }

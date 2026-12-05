@@ -28,27 +28,31 @@ struct ParagraphFormatter {
             return ""
         }
 
+        // Reuse a single NLTokenizer across all sentences and cache word counts once.
+        let wordTokenizer = NLTokenizer(unit: .word)
+        let sentenceWordCounts: [Int] = allSentencesFromInput.map { sentence in
+            wordTokenizer.string = sentence
+            wordTokenizer.setLanguage(tokenizerLanguage)
+            var count = 0
+            wordTokenizer.enumerateTokens(in: sentence.startIndex..<sentence.endIndex) { _, _ in
+                count += 1
+                return true
+            }
+            return count
+        }
+
         var processedSentenceGlobalIndex = 0
 
         while processedSentenceGlobalIndex < allSentencesFromInput.count {
-            var currentChunkTentativeSentences = [String]()
+            var currentChunkTentativeIndices = [Int]()
             var currentChunkWordCount = 0
             var currentChunkSignificantSentenceCount = 0
 
             // Build a tentative chunk based on TARGET_WORD_COUNT
             for i in processedSentenceGlobalIndex..<allSentencesFromInput.count {
-                let sentence = allSentencesFromInput[i]
+                let wordsInSentence = sentenceWordCounts[i]
 
-                let wordTokenizer = NLTokenizer(unit: .word)
-                wordTokenizer.string = sentence
-                wordTokenizer.setLanguage(tokenizerLanguage)
-                var wordsInSentence = 0
-                wordTokenizer.enumerateTokens(in: sentence.startIndex..<sentence.endIndex) { _, _ in
-                    wordsInSentence += 1
-                    return true
-                }
-
-                currentChunkTentativeSentences.append(sentence)
+                currentChunkTentativeIndices.append(i)
                 currentChunkWordCount += wordsInSentence
 
                 if wordsInSentence >= MIN_WORDS_FOR_SIGNIFICANT_SENTENCE {
@@ -64,22 +68,10 @@ struct ParagraphFormatter {
             var sentencesForThisFinalChunk = [String]()
             if currentChunkSignificantSentenceCount > MAX_SENTENCES_PER_CHUNK {
                 var significantSentencesCountedInTrim = 0
-                for sentenceInTentativeChunk in currentChunkTentativeSentences {
-                    sentencesForThisFinalChunk.append(sentenceInTentativeChunk)
+                for sentenceIndex in currentChunkTentativeIndices {
+                    sentencesForThisFinalChunk.append(allSentencesFromInput[sentenceIndex])
 
-                    // Re-check if this sentence was significant to count towards the cap
-                    let wordTokenizerForTrimCheck = NLTokenizer(unit: .word)
-                    wordTokenizerForTrimCheck.string = sentenceInTentativeChunk
-                    wordTokenizerForTrimCheck.setLanguage(tokenizerLanguage)
-                    var wordsInCurrentSentenceForTrim = 0
-                    wordTokenizerForTrimCheck.enumerateTokens(
-                        in: sentenceInTentativeChunk.startIndex..<sentenceInTentativeChunk.endIndex
-                    ) { _, _ in
-                        wordsInCurrentSentenceForTrim += 1
-                        return true
-                    }
-
-                    if wordsInCurrentSentenceForTrim >= MIN_WORDS_FOR_SIGNIFICANT_SENTENCE {
+                    if sentenceWordCounts[sentenceIndex] >= MIN_WORDS_FOR_SIGNIFICANT_SENTENCE {
                         significantSentencesCountedInTrim += 1
                         if significantSentencesCountedInTrim >= MAX_SENTENCES_PER_CHUNK {
                             break  // Reached the cap of significant sentences for this chunk
@@ -87,7 +79,7 @@ struct ParagraphFormatter {
                     }
                 }
             } else {
-                sentencesForThisFinalChunk = currentChunkTentativeSentences
+                sentencesForThisFinalChunk = currentChunkTentativeIndices.map { allSentencesFromInput[$0] }
             }
 
             if !sentencesForThisFinalChunk.isEmpty {
@@ -100,23 +92,12 @@ struct ParagraphFormatter {
 
                 processedSentenceGlobalIndex += sentencesForThisFinalChunk.count
             } else {
-                // Safeguard: if no sentences ended up in the final chunk (e.g. all input was processed)
-                // or if currentChunkTentativeSentences was empty (should be caught by outer loop condition)
-                // This ensures we don't loop infinitely if something unexpected happens.
-                if processedSentenceGlobalIndex >= allSentencesFromInput.count && currentChunkTentativeSentences.isEmpty
-                {
-                    break  // All input processed
-                } else if sentencesForThisFinalChunk.isEmpty && !currentChunkTentativeSentences.isEmpty {
-                    // This implies currentChunkTentativeSentences had items but trimming resulted in zero items for final chunk
-                    // which is unlikely with the logic, but as a safety, advance by what was considered.
-                    processedSentenceGlobalIndex += currentChunkTentativeSentences.count
-                } else if sentencesForThisFinalChunk.isEmpty && currentChunkTentativeSentences.isEmpty
-                    && processedSentenceGlobalIndex < allSentencesFromInput.count
-                {
-                    // No sentences in tentative, means loop above didn't run, implies processedSentenceGlobalIndex needs to catch up or something is wrong
-                    processedSentenceGlobalIndex = allSentencesFromInput.count  // Mark as processed to exit
+                if processedSentenceGlobalIndex >= allSentencesFromInput.count && currentChunkTentativeIndices.isEmpty {
                     break
-                } else if sentencesForThisFinalChunk.isEmpty {  // General catch-all if empty for other reasons
+                } else if !currentChunkTentativeIndices.isEmpty {
+                    processedSentenceGlobalIndex += currentChunkTentativeIndices.count
+                } else {
+                    processedSentenceGlobalIndex = allSentencesFromInput.count
                     break
                 }
             }

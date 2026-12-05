@@ -50,7 +50,11 @@ final class AccessibilityTextReader {
 
     private var webAccessibilityProcesses = Set<pid_t>()
 
-    func focusedReadings(processID: pid_t, includeSystemFocus: Bool = true) -> [AccessibilityTextReading] {
+    func focusedReadings(
+        processID: pid_t,
+        includeSystemFocus: Bool = true,
+        skipMarkersWhenNativeHasSelection: Bool = false
+    ) -> [AccessibilityTextReading] {
         readDeadline = readBudget.map { ProcessInfo.processInfo.systemUptime + $0 }
         defer { readDeadline = nil }
         let appElement = AXUIElementCreateApplication(processID)
@@ -84,7 +88,8 @@ final class AccessibilityTextReader {
             let candidateReadings = makeReadings(
                 from: candidate.element,
                 appElement: appElement,
-                focusSource: candidate.source
+                focusSource: candidate.source,
+                skipMarkersWhenNativeHasSelection: skipMarkersWhenNativeHasSelection
             )
             readings.append(contentsOf: candidateReadings)
         }
@@ -136,9 +141,11 @@ final class AccessibilityTextReader {
     private func makeReadings(
         from element: AXUIElement,
         appElement: AXUIElement,
-        focusSource: String
+        focusSource: String,
+        skipMarkersWhenNativeHasSelection: Bool = false
     ) -> [AccessibilityTextReading] {
         var result: [AccessibilityTextReading] = []
+        var nativeHasSelection = false
 
         if let textValue = textValue(from: element) {
             let reportedSelection = copyRange(
@@ -148,6 +155,7 @@ final class AccessibilityTextReader {
             let selection = reportedSelection.flatMap {
                 isValid($0, inUTF16Length: textValue.text.utf16.count) ? $0 : nil
             }
+            nativeHasSelection = selection != nil
             result.append(
                 AccessibilityTextReading(
                     appElement: appElement,
@@ -158,6 +166,10 @@ final class AccessibilityTextReader {
                     focusSource: focusSource
                 )
             )
+        }
+
+        if skipMarkersWhenNativeHasSelection && nativeHasSelection {
+            return result
         }
 
         if let markerReading = markerReading(

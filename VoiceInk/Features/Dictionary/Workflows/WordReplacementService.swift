@@ -16,6 +16,7 @@ final class WordReplacementService {
     private struct PreparedRule {
         let original: String
         let replacement: String
+        let escapedTemplate: String
         let regex: NSRegularExpression?
     }
 
@@ -29,6 +30,7 @@ final class WordReplacementService {
     private init() {}
 
     func applyReplacements(to text: String, using context: ModelContext) -> String {
+        guard !text.isEmpty else { return text }
         // `isEnabled` is retained only for store and CloudKit compatibility.
         // Replacement rules are intentionally always active.
         let descriptor = FetchDescriptor<WordReplacement>()
@@ -64,21 +66,24 @@ final class WordReplacementService {
             let replacementText = rule.replacement
 
             if let regex = rule.regex {
+                // Fast case-insensitive pre-check skips regex scanning when the substring isn't present.
+                guard modifiedText.range(of: original, options: .caseInsensitive) != nil else { continue }
                 let range = NSRange(modifiedText.startIndex..., in: modifiedText)
-                let matchCount = regex.numberOfMatches(in: modifiedText, options: [], range: range)
-                guard matchCount > 0 else { continue }
-
-                logger.debug(
-                    "Applying boundary-aware word replacement \(original, privacy: .private) -> \(replacementText, privacy: .private), matches=\(matchCount, privacy: .public)"
-                )
-                modifiedText = regex.stringByReplacingMatches(
+                let replacedText = regex.stringByReplacingMatches(
                     in: modifiedText,
                     options: [],
                     range: range,
-                    withTemplate: NSRegularExpression.escapedTemplate(for: replacementText)
+                    withTemplate: rule.escapedTemplate
                 )
+                guard replacedText != modifiedText else { continue }
+
+                logger.debug(
+                    "Applying boundary-aware word replacement \(original, privacy: .private) -> \(replacementText, privacy: .private)"
+                )
+                modifiedText = replacedText
                 matchedRuleCount += 1
             } else {
+                guard modifiedText.range(of: original, options: .caseInsensitive) != nil else { continue }
                 let replacedText = modifiedText.replacingOccurrences(
                     of: original, with: replacementText, options: .caseInsensitive)
                 guard replacedText != modifiedText else { continue }
@@ -143,8 +148,14 @@ final class WordReplacementService {
         // Preserve every legacy rule. New dictionary mutations prevent source
         // conflicts, but older stores may contain multiple rules for a trigger.
         let prepared = sortedRules.compactMap { rule -> PreparedRule? in
+            let escapedTemplate = NSRegularExpression.escapedTemplate(for: rule.replacement)
             guard usesWordBoundaries(for: rule.original) else {
-                return PreparedRule(original: rule.original, replacement: rule.replacement, regex: nil)
+                return PreparedRule(
+                    original: rule.original,
+                    replacement: rule.replacement,
+                    escapedTemplate: escapedTemplate,
+                    regex: nil
+                )
             }
 
             // Unicode-aware lookarounds treat punctuation as a boundary while
@@ -154,7 +165,12 @@ final class WordReplacementService {
                 let wordChar = "[[\\p{L}\\p{M}\\p{N}]-[\\p{scx=Han}\\p{scx=Hiragana}\\p{scx=Katakana}\\p{scx=Hangul}\\p{scx=Thai}]]"
                 let pattern = "(?<!\(wordChar))\(escaped)(?!\(wordChar))"
                 let regex = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
-                return PreparedRule(original: rule.original, replacement: rule.replacement, regex: regex)
+                return PreparedRule(
+                    original: rule.original,
+                    replacement: rule.replacement,
+                    escapedTemplate: escapedTemplate,
+                    regex: regex
+                )
             } catch {
                 logger.error(
                     "Could not build matcher for word replacement \(rule.original, privacy: .private): \(error, privacy: .public)"

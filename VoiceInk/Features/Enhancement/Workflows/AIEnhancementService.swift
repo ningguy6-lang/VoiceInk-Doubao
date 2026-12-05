@@ -31,8 +31,8 @@ class AIEnhancementService: ObservableObject {
     private var requestTimeout: TimeInterval {
         EnhancementRequestSettings.timeout
     }
-    private let rateLimitInterval: TimeInterval = 1.0
-    private var lastRequestTime: Date?
+    private static let maxClipboardContextCharacters = 6_000
+    private static let maxScreenContextCharacters = 5_000
     private let modelContext: ModelContext
 
     @Published var lastCapturedClipboard: String?
@@ -123,14 +123,9 @@ class AIEnhancementService: ObservableObject {
         return APIKeyManager.shared.hasAPIKey(forProvider: provider.rawValue)
     }
 
-    private func waitForRateLimit() async throws {
-        if let lastRequest = lastRequestTime {
-            let timeSinceLastRequest = Date().timeIntervalSince(lastRequest)
-            if timeSinceLastRequest < rateLimitInterval {
-                try await Task.sleep(nanoseconds: UInt64((rateLimitInterval - timeSinceLastRequest) * 1_000_000_000))
-            }
-        }
-        lastRequestTime = Date()
+    private static func cappedContext(_ text: String, maxCharacters: Int) -> String {
+        guard text.count > maxCharacters else { return text }
+        return String(text.prefix(maxCharacters))
     }
 
     private func getSystemMessage(
@@ -161,7 +156,7 @@ class AIEnhancementService: ObservableObject {
                 let clipboardText = lastCapturedClipboard,
                 !clipboardText.isEmpty
             {
-                "<CLIPBOARD_CONTEXT>\n\(clipboardText)\n</CLIPBOARD_CONTEXT>"
+                "<CLIPBOARD_CONTEXT>\n\(Self.cappedContext(clipboardText, maxCharacters: Self.maxClipboardContextCharacters))\n</CLIPBOARD_CONTEXT>"
             } else {
                 ""
             }
@@ -171,7 +166,7 @@ class AIEnhancementService: ObservableObject {
                 let capturedText = screenCaptureService.lastCapturedText,
                 !capturedText.isEmpty
             {
-                "<CURRENT_WINDOW_CONTEXT>\n\(capturedText)\n</CURRENT_WINDOW_CONTEXT>"
+                "<CURRENT_WINDOW_CONTEXT>\n\(Self.cappedContext(capturedText, maxCharacters: Self.maxScreenContextCharacters))\n</CURRENT_WINDOW_CONTEXT>"
             } else {
                 ""
             }
@@ -274,10 +269,6 @@ class AIEnhancementService: ObservableObject {
             contextSnapshot: contextSnapshot,
             vocabulary: vocabulary
         )
-
-        if provider != .openRouter, provider != .ollama, provider != .localCLI {
-            try await waitForRateLimit()
-        }
 
         do {
             let completion = try await aiService.performChatCompletion(
@@ -434,13 +425,17 @@ class AIEnhancementService: ObservableObject {
             let clipboardText = lastCapturedClipboard,
             !clipboardText.isEmpty
         {
-            contextBlocks.append("<CLIPBOARD_CONTEXT>\n\(clipboardText)\n</CLIPBOARD_CONTEXT>")
+            contextBlocks.append(
+                "<CLIPBOARD_CONTEXT>\n\(Self.cappedContext(clipboardText, maxCharacters: Self.maxClipboardContextCharacters))\n</CLIPBOARD_CONTEXT>"
+            )
         }
         if configuration.useScreenCaptureContext,
             let screenText = screenCaptureService.lastCapturedText,
             !screenText.isEmpty
         {
-            contextBlocks.append("<CURRENT_WINDOW_CONTEXT>\n\(screenText)\n</CURRENT_WINDOW_CONTEXT>")
+            contextBlocks.append(
+                "<CURRENT_WINDOW_CONTEXT>\n\(Self.cappedContext(screenText, maxCharacters: Self.maxScreenContextCharacters))\n</CURRENT_WINDOW_CONTEXT>"
+            )
         }
 
         let baseSystemPrompt = """
@@ -478,9 +473,6 @@ class AIEnhancementService: ObservableObject {
         }
 
         let modelName = configuration.modelName ?? provider.defaultModel
-        if provider != .openRouter, provider != .ollama, provider != .localCLI {
-            try await waitForRateLimit()
-        }
 
         do {
             let completion = try await aiService.performChatCompletion(

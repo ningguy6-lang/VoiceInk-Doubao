@@ -115,6 +115,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
     private var activeRecordingContextStore: RecordingContextSnapshotStore?
     private var activeRecordingContextTasks: [Task<Void, Never>] = []
     private var voiceInkRefinePreparationTask: Task<Void, Never>?
+    private var idleResourceCleanupTask: Task<Void, Never>?
 
     let recorder = Recorder()
     var recordedFile: URL? = nil
@@ -219,6 +220,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             detachedLeadingTranscriptTask = nil
             recordingState = .transcribing
             await recorder.stopRecording()
+            let recordedDuration = recorder.recordedDurationSeconds
 
             guard recordedFile == audioURL else {
                 contextStore?.vocabularyPreparation.finish()
@@ -234,12 +236,12 @@ class VoiceInkEngine: NSObject, ObservableObject {
             if let audioURL, let transcription {
                 if !shouldCancelRecording {
                     modelContext.insert(transcription)
-                    try? modelContext.save()
                     NotificationCenter.default.post(name: .transcriptionCreated, object: transcription)
 
                     await runPipeline(
                         on: transcription,
                         audioURL: audioURL,
+                        recordedDuration: recordedDuration > 0 ? recordedDuration : nil,
                         transcriptionConfiguration: transcriptionConfiguration,
                         session: session,
                         instructionSplit: splitInput,
@@ -261,6 +263,8 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 await cleanupResources()
             }
         } else {
+            idleResourceCleanupTask?.cancel()
+            idleResourceCleanupTask = nil
             let canContinueAssistantSession = isAssistantFollowUp && assistantSession.canSendFollowUp
             let recordingUseCase: RecordingUseCase = canContinueAssistantSession ? .assistantFollowUp : .newSession
 
@@ -764,6 +768,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
     private func runPipeline(
         on transcription: Transcription,
         audioURL: URL,
+        recordedDuration: TimeInterval?,
         transcriptionConfiguration: TranscriptionRuntimeConfiguration?,
         session: TranscriptionSession?,
         instructionSplit: TranscriptionPipeline.InstructionSplitInput,
@@ -798,6 +803,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
         await pipeline.run(
             transcription: transcription,
             audioURL: audioURL,
+            recordedDuration: recordedDuration,
             transcriptionConfiguration: transcriptionConfiguration,
             formattingConfiguration: {
                 ModeRuntimeResolver.transcriptionFormattingConfiguration()
@@ -889,7 +895,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
         }
 
         guard activePipelineTranscriptionID == transcriptionID else { return }
-        await cleanupResources()
+        await finishRecorderSession()
         guard activePipelineTranscriptionID == transcriptionID else { return }
 
         activePipelineTranscriptionID = nil
@@ -903,6 +909,8 @@ class VoiceInkEngine: NSObject, ObservableObject {
         if recordingState == .transcribing || recordingState == .enhancing || recordingState == .busy {
             recordingState = .idle
         }
+        // Keep loaded local ASR models warm across consecutive dictations, releasing automatically after idle timeout.
+        scheduleIdleResourceCleanup()
     }
 
     private func selectTriggerWordModeIfNeeded(for text: String) -> String? {
@@ -1079,7 +1087,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             await aiService.voiceInkRefineService.keepPreparedModelWarmForRecording()
 
             do {
-                try await Task.sleep(for: .milliseconds(450))
+                try await Task.sleep(for: .milliseconds(200))
             } catch {
                 return
             }
@@ -1147,7 +1155,28 @@ class VoiceInkEngine: NSObject, ObservableObject {
             .unloadPreparedModelIfNeeded()
     }
 
+    private func scheduleIdleResourceCleanup() {
+        idleResourceCleanupTask?.cancel()
+        idleResourceCleanupTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(90))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self,
+                self.recordingState == .idle,
+                self.activeRecordingStartID == nil,
+                self.activePipelineTranscriptionID == nil
+            else {
+                return
+            }
+            await self.cleanupResources()
+        }
+    }
+
     func cleanupResources() async {
+        idleResourceCleanupTask?.cancel()
+        idleResourceCleanupTask = nil
         logger.notice("cleanupResources: releasing model resources")
         activeRecordingStartID = nil
         activeRecordingUseCase = .newSession
@@ -1182,6 +1211,9 @@ class VoiceInkEngine: NSObject, ObservableObject {
 
 enum AudioFileMetadata {
     static func duration(for url: URL) async -> TimeInterval {
+        if let fastSeconds = AudioFileSlicer.fastWAVDurationSeconds(at: url), fastSeconds.isFinite, fastSeconds > 0 {
+            return fastSeconds
+        }
         let asset = AVURLAsset(url: url)
         guard let duration = try? await asset.load(.duration) else { return 0 }
         let seconds = CMTimeGetSeconds(duration)

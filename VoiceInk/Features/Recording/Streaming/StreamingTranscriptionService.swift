@@ -272,7 +272,7 @@ class StreamingTranscriptionService {
         }
 
         state = .done
-        await cleanupStreaming()
+        cleanupStreamingDetached()
 
         return .finalized(text: finalText)
     }
@@ -427,22 +427,28 @@ class StreamingTranscriptionService {
                     }
                 }
             }
+            // If the provider's event stream closes cleanly during commit, wake up waitForFinalCommit immediately.
+            await MainActor.run { [weak self] in
+                guard let self, self.state == .committing else { return }
+                self.commitSignal?.finish()
+            }
         }
     }
 
-    /// Waits for the server to acknowledge our explicit commit, with a 10-second timeout.
+    /// Waits for the server to acknowledge our explicit commit, with an adaptive timeout.
     private func waitForFinalCommit(signalStream: AsyncStream<Void>) async -> String {
+        let timeoutNanoseconds: UInt64 = committedSegments.isEmpty ? 6_000_000_000 : 2_500_000_000
         // Race: wait for commit acknowledgment vs timeout
         let receivedInTime = await withTaskGroup(of: Bool.self) { group in
             group.addTask { @MainActor in
                 for await _ in signalStream {
                     return true
                 }
-                return false
+                return true
             }
 
             group.addTask {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)  // 10 seconds
+                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
                 return false
             }
 
@@ -476,7 +482,7 @@ class StreamingTranscriptionService {
             }
 
             group.addTask {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
                 return (false, "")
             }
 
@@ -492,6 +498,19 @@ class StreamingTranscriptionService {
     }
 
     private func cleanupStreaming() async {
+        let providerToDisconnect = detachStreamingState()
+        await providerToDisconnect?.disconnect()
+    }
+
+    private func cleanupStreamingDetached() {
+        let providerToDisconnect = detachStreamingState()
+        guard let providerToDisconnect else { return }
+        Task.detached(priority: .utility) {
+            await providerToDisconnect.disconnect()
+        }
+    }
+
+    private func detachStreamingState() -> StreamingTranscriptionProvider? {
         onPartialTranscript = nil
         eventConsumerTask?.cancel()
         eventConsumerTask = nil
@@ -500,9 +519,10 @@ class StreamingTranscriptionService {
         chunkSource.finish()
         commitSignal?.finish()
         commitSignal = nil
-        await provider?.disconnect()
+        let providerToDisconnect = provider
         provider = nil
         state = .idle
         committedSegments = []
+        return providerToDisconnect
     }
 }

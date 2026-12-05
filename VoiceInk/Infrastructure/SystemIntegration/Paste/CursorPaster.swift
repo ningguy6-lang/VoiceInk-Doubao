@@ -23,13 +23,28 @@ class CursorPaster {
         let autoLearnGeneration: UInt64?
     }
 
-    private static let prePasteDelay: TimeInterval = 0.20
-    private static let pasteShortcutEventDelay: TimeInterval = 0.01
+    private static let activeAppPrePasteDelay: TimeInterval = 0.12
+    private static let nonActivatingPrePasteDelay: TimeInterval = 0.015
+    private static let pasteShortcutEventDelay: TimeInterval = 0.003
     private static let minimumClipboardRestoreDelay: TimeInterval = 0.25
 
+    private struct PendingClipboardRestore {
+        let task: Task<Void, Never>
+        let savedContents: ClipboardSnapshot
+        let expectedText: String
+        let sessionID: String
+    }
+
     @MainActor
-    private static var pasteQueueTask: Task<Void, Never>?
+    private static var pasteExecutionTask: Task<Void, Never>?
+    @MainActor
+    private static var pendingClipboardRestore: PendingClipboardRestore?
     private static let textContextReader = PasteTextContextReader()
+
+    @MainActor
+    static var effectivePrePasteDelay: TimeInterval {
+        NSApp.isActive ? activeAppPrePasteDelay : nonActivatingPrePasteDelay
+    }
 
     static func pasteAtCursor(_ text: String) {
         Task {
@@ -44,31 +59,29 @@ class CursorPaster {
     @discardableResult
     static func startPasteAtCursor(_ text: String, sendKey: FinishAndSendKey = .none) -> Task<PasteOutcome, Never> {
         let requestedAt = ProcessInfo.processInfo.systemUptime
-        let previousPasteTask = pasteQueueTask
+        let previousExecutionTask = pasteExecutionTask
         let sessionTask = Task { @MainActor in
-            await previousPasteTask?.value
+            await previousExecutionTask?.value
             return await performPasteSession(text, sendKey: sendKey, requestedAt: requestedAt)
         }
 
-        pasteQueueTask = Task { @MainActor in
-            let session = await sessionTask.value
-            await session.clipboardRestoreTask?.value
+        // Serialize only actual paste event posting (~15–25ms), never blocking on a 2s clipboard restore sleep.
+        pasteExecutionTask = Task { @MainActor in
+            _ = await sessionTask.value
         }
 
-        return Task { @MainActor in
-            let session = await sessionTask.value
-            return session.outcome
-        }
+        return sessionTask
     }
 
     @MainActor
-    private static func performPasteSession(_ text: String, sendKey: FinishAndSendKey, requestedAt: TimeInterval) async -> (
-        outcome: PasteOutcome, clipboardRestoreTask: Task<Void, Never>?
-    ) {
+    private static func performPasteSession(_ text: String, sendKey: FinishAndSendKey, requestedAt: TimeInterval) async
+        -> PasteOutcome
+    {
         let startedAt = ProcessInfo.processInfo.systemUptime
         let queueWaitMs = elapsedMilliseconds(since: requestedAt)
         let sessionID = UUID().uuidString
         let method = PasteMethod.current()
+        let prePasteDelay = effectivePrePasteDelay
         let originalText = method.usesClipboard ? text : DirectTextTyper.normalizedText(text)
         var textToDeliver = originalText
         let smartPunctuation = UserDefaults.standard.bool(forKey: SmartPunctuation.settingsKey)
@@ -97,7 +110,30 @@ class CursorPaster {
             && UserDefaults.standard.bool(forKey: "restoreClipboardAfterPaste")
         let savedContents: ClipboardSnapshot
         if let pasteboard {
-            savedContents = shouldRestoreClipboard ? snapshotClipboard(from: pasteboard) : []
+            // Cancel any pending restore from an immediately preceding dictation and inherit
+            // its pre-VoiceInk snapshot if the pasteboard still belongs to VoiceInk.
+            let inheritedSnapshot: ClipboardSnapshot?
+            if let pending = pendingClipboardRestore {
+                pending.task.cancel()
+                pendingClipboardRestore = nil
+                if pasteboardStillOwnedByPasteSession(
+                    pasteboard,
+                    expectedText: pending.expectedText,
+                    sessionID: pending.sessionID
+                ) {
+                    inheritedSnapshot = pending.savedContents
+                } else {
+                    inheritedSnapshot = nil
+                }
+            } else {
+                inheritedSnapshot = nil
+            }
+
+            if shouldRestoreClipboard {
+                savedContents = inheritedSnapshot ?? snapshotClipboard(from: pasteboard)
+            } else {
+                savedContents = []
+            }
 
             guard
                 ClipboardManager.setClipboard(
@@ -107,7 +143,7 @@ class CursorPaster {
                 )
             else {
                 logger.error("Failed to prepare clipboard for paste id=\(sessionID, privacy: .public)")
-                return (PasteOutcome(result: .commandNotPosted, autoLearnGeneration: nil), nil)
+                return PasteOutcome(result: .commandNotPosted, autoLearnGeneration: nil)
             }
 
             if !smartPunctuation { await wait(prePasteDelay) }
@@ -138,22 +174,22 @@ class CursorPaster {
         } else {
             autoLearnGeneration = nil
         }
-        let clipboardRestoreTask: Task<Void, Never>?
         if shouldRestoreClipboard, let pasteboard {
-            clipboardRestoreTask = scheduleClipboardRestore(
+            let restoreTask = scheduleClipboardRestore(
                 savedContents,
                 expectedText: textToDeliver,
                 sessionID: sessionID,
                 on: pasteboard
             )
-        } else {
-            clipboardRestoreTask = nil
+            pendingClipboardRestore = PendingClipboardRestore(
+                task: restoreTask,
+                savedContents: savedContents,
+                expectedText: textToDeliver,
+                sessionID: sessionID
+            )
         }
 
-        return (
-            PasteOutcome(result: pasteResult, autoLearnGeneration: autoLearnGeneration),
-            clipboardRestoreTask
-        )
+        return PasteOutcome(result: pasteResult, autoLearnGeneration: autoLearnGeneration)
     }
 
     private static func snapshotClipboard(from pasteboard: NSPasteboard) -> ClipboardSnapshot {
@@ -229,6 +265,10 @@ class CursorPaster {
         )
         return Task { @MainActor in
             await wait(delay)
+            guard !Task.isCancelled else { return }
+            if pendingClipboardRestore?.sessionID == sessionID {
+                pendingClipboardRestore = nil
+            }
             guard pasteboardStillOwnedByPasteSession(pasteboard, expectedText: expectedText, sessionID: sessionID)
             else {
                 logger.notice("Clipboard restore skipped: clipboard changed id=\(sessionID, privacy: .public)")

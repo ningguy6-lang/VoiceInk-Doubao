@@ -45,9 +45,6 @@ class CloudTranscriptionService: TranscriptionService {
         -> String
     {
         try Task.checkCancellation()
-        let audioData = try loadAudioData(from: audioURL)
-        let fileName = audioURL.lastPathComponent
-        let language = selectedLanguage(from: context)
         let timeout = CloudTranscriptionSettings.timeout
 
         do {
@@ -58,6 +55,10 @@ class CloudTranscriptionService: TranscriptionService {
                 return try await openAICompatibleService.transcribe(
                     audioURL: audioURL, model: customModel, context: context, timeout: timeout)
             }
+
+            let audioData = try loadAudioData(from: audioURL)
+            let fileName = audioURL.lastPathComponent
+            let language = selectedLanguage(from: context)
 
             guard let cloudProvider = CloudProviderRegistry.provider(for: model.provider) else {
                 throw CloudTranscriptionError.unsupportedProvider
