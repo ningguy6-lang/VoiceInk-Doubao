@@ -219,7 +219,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             detachedLeadingSession = nil
             detachedLeadingTranscriptTask = nil
             recordingState = .transcribing
-            await recorder.stopRecording()
+            await recorder.stopRecording(allowBluetoothStandby: true)
             let recordedDuration = recorder.recordedDurationSeconds
 
             guard recordedFile == audioURL else {
@@ -282,21 +282,39 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 assistantSession.reset()
             }
 
+            guard ModeManager.shared.hasEnabledConfiguration else {
+                await failRecordingPreflight(
+                    title: String(localized: "No mode configured"),
+                    actionLabel: String(localized: "Manage Modes"),
+                    action: ModeSetupNavigator.openModesSettings
+                )
+                return
+            }
+            guard recorderUIManager?.isRecorderPanelVisible ?? false else {
+                await cancelRecording()
+                return
+            }
+
             let startID = UUID()
             let permanentURL = recordingsDirectory.appendingPathComponent("\(UUID().uuidString).wav")
             recordedFile = permanentURL
             activeRecordingStartID = startID
             recordingState = .starting
 
+            let realtimeAudioGate = RealtimeAudioChunkGate()
+            recorder.onAudioChunk = realtimeAudioGate.receive
+
+            // Dispatch CoreAudio hardware start immediately on this MainActor turn so mic wake-up
+            // (and Bluetooth HFP/SCO handshake) overlaps with HUD layout, mode resolution, and streaming setup.
+            let hardwareStartTask = recorder.beginStartingRecording(toOutputFile: permanentURL)
+
             Task { @MainActor [self] in
-                guard self.activeRecordingStartID == startID, !self.shouldCancelRecording else { return }
-                guard await self.passesRecordingPreflight(),
-                    self.activeRecordingStartID == startID,
-                    !self.shouldCancelRecording
-                else {
+                guard self.activeRecordingStartID == startID, !self.shouldCancelRecording else {
+                    hardwareStartTask.cancel()
                     return
                 }
                 guard self.recorderUIManager?.isRecorderPanelVisible ?? false else {
+                    hardwareStartTask.cancel()
                     await self.cancelRecording()
                     return
                 }
@@ -312,9 +330,6 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 var speculativeSession: TranscriptionSession?
                 var speculativeConfig: TranscriptionRuntimeConfiguration?
                 var speculativePrepareTask: Task<((Data) -> Void)?, Error>?
-
-                let realtimeAudioGate = RealtimeAudioChunkGate()
-                self.recorder.onAudioChunk = realtimeAudioGate.receive
 
                 if canSpeculativelyConnect,
                     let quickConfig = ModeRuntimeResolver.transcriptionConfiguration(
@@ -357,7 +372,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 }
 
                 do {
-                    try await self.recorder.startRecording(toOutputFile: permanentURL)
+                    try await hardwareStartTask.value
 
                     guard self.activeRecordingStartID == startID,
                         self.recorderUIManager?.isRecorderPanelVisible ?? false,
@@ -383,6 +398,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                     }
 
                     self.recordingState = .recording
+                    SoundManager.shared.playStartSound()
 
                     // Retire any prior Auto Learn paste session asynchronously so it never blocks streaming connect.
                     if AutoLearnSettings.isEnabled {
@@ -536,6 +552,11 @@ class VoiceInkEngine: NSObject, ObservableObject {
                                 for: transcribeCppModel)
                         }
                     }
+                } catch is CancellationError where self.activeRecordingStartID != startID || self.shouldCancelRecording {
+                    activeModeTask.cancel()
+                    speculativePrepareTask?.cancel()
+                    speculativeSession?.cancel()
+                    return
                 } catch {
                     activeModeTask.cancel()
                     speculativePrepareTask?.cancel()
@@ -611,21 +632,6 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 ModeSetupNavigator.openModelsSettings
             )
         }
-    }
-
-    /// Checks requirements that do not depend on asynchronous app and URL mode resolution.
-    @MainActor
-    private func passesRecordingPreflight() async -> Bool {
-        if !ModeManager.shared.hasEnabledConfiguration {
-            await failRecordingPreflight(
-                title: String(localized: "No mode configured"),
-                actionLabel: String(localized: "Manage Modes"),
-                action: ModeSetupNavigator.openModesSettings
-            )
-            return false
-        }
-
-        return true
     }
 
     @MainActor

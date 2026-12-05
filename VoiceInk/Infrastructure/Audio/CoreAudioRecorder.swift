@@ -32,6 +32,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
     private var audioFile: ExtAudioFileRef?
 
     private var isRecording = false
+    private var isStandbyActive = false
     private var isAudioUnitInitialized = false
     private var currentDeviceID: AudioDeviceID = 0
     private var recordingURL: URL?
@@ -75,7 +76,9 @@ final class CoreAudioRecorder: @unchecked Sendable {
     private let inputReadIndex = ManagedAtomic<UInt64>(0)
     private let audioProcessingScheduled = ManagedAtomic(false)
     private let recordingActive = ManagedAtomic(false)
+    private let standbyActive = ManagedAtomic(false)
     private let renderCallbacksInFlight = ManagedAtomic<UInt32>(0)
+    private let captureCallbacksInFlight = ManagedAtomic<UInt32>(0)
     private let droppedInputBuffersBackpressure = ManagedAtomic<UInt64>(0)
     private let droppedInputBuffersCapacity = ManagedAtomic<UInt64>(0)
     private let writtenOutputFrames = ManagedAtomic<UInt64>(0)
@@ -152,10 +155,72 @@ final class CoreAudioRecorder: @unchecked Sendable {
         }
     }
 
-    /// Discards an idle prepared AUHAL so the next recording creates a fresh connection.
+    /// Keeps the AUHAL running in passive standby (draining HAL into a scratch buffer
+    /// without writing files, streaming chunks, or computing meters) so Bluetooth HFP/SCO
+    /// stays warm for ~1–2 ms hot-starts when the user explicitly opts in.
+    func startStandby(deviceID: AudioDeviceID, selectedInputChannels: [UInt32]? = nil) throws {
+        if isRecording {
+            return
+        }
+
+        if isStandbyActive && isDeviceAvailable(deviceID)
+            && isPrepared(for: deviceID, selectedInputChannels: selectedInputChannels)
+        {
+            return
+        }
+
+        if isStandbyActive {
+            stopStandby(teardown: true)
+        }
+
+        try prepare(deviceID: deviceID, selectedInputChannels: selectedInputChannels)
+
+        guard let unit = audioUnit, isAudioUnitInitialized else {
+            throw CoreAudioRecorderError.audioUnitNotInitialized
+        }
+
+        isStandbyActive = true
+        standbyActive.store(true, ordering: .releasing)
+        let status = AudioOutputUnitStart(unit)
+        if status != noErr {
+            isStandbyActive = false
+            standbyActive.store(false, ordering: .releasing)
+            teardownPreparedAudioUnit()
+            logger.error("Failed to start standby AudioUnit: \(status, privacy: .public)")
+            throw CoreAudioRecorderError.failedToStart(status: status)
+        }
+        logger.notice("🎙️ Started Bluetooth standby warm mode on device \(deviceID, privacy: .public)")
+    }
+
+    /// Stops passive standby mode and optionally disposes the AUHAL so Bluetooth returns to A2DP.
+    func stopStandby(teardown: Bool = true) {
+        guard !isRecording else { return }
+
+        let wasStandby = isStandbyActive
+        isStandbyActive = false
+        standbyActive.store(false, ordering: .releasing)
+
+        if wasStandby, let unit = audioUnit {
+            let stopStatus = AudioOutputUnitStop(unit)
+            if stopStatus != noErr {
+                logger.warning("🎙️ Standby AudioOutputUnitStop returned \(stopStatus, privacy: .public)")
+            }
+            waitForRenderCallbacksToFinish()
+        }
+
+        if teardown {
+            teardownPreparedAudioUnit()
+            currentDeviceID = 0
+            resetMeters()
+        }
+    }
+
+    var isStandbyWarm: Bool { isStandbyActive }
+
+    /// Discards an idle prepared AUHAL (including any active standby) so the next recording creates a fresh connection.
     /// Active recordings keep their existing device-switching lifecycle.
     func invalidatePreparation() {
-        guard !isRecording, audioUnit != nil else { return }
+        guard !isRecording, audioUnit != nil || isStandbyActive else { return }
 
         teardownPreparedAudioUnit()
         currentDeviceID = 0
@@ -166,8 +231,32 @@ final class CoreAudioRecorder: @unchecked Sendable {
     func startRecording(
         toOutputFile url: URL, deviceID: AudioDeviceID, selectedInputChannels: [UInt32]? = nil
     ) throws {
-        // Stop any existing recording
-        stopRecording()
+        // Hot-swap path when Bluetooth standby is already running for this exact device & format.
+        if isStandbyActive && !isRecording && isDeviceAvailable(deviceID)
+            && isPrepared(for: deviceID, selectedInputChannels: selectedInputChannels)
+        {
+            do {
+                recordingURL = url
+                try createOutputFile(at: url)
+                resetAudioProcessingState()
+                isRecording = true
+                recordingActive.store(true, ordering: .releasing)
+                isStandbyActive = false
+                standbyActive.store(false, ordering: .releasing)
+                logger.notice("🎙️ Hot-started recording from standby on device \(deviceID, privacy: .public)")
+                return
+            } catch {
+                isRecording = false
+                recordingActive.store(false, ordering: .releasing)
+                closeOutputFile()
+                recordingURL = nil
+                teardownPreparedAudioUnit()
+                throw error
+            }
+        }
+
+        // Stop any existing recording or mismatched standby session.
+        _ = stopRecording(keepStandby: false)
 
         try prepare(deviceID: deviceID, selectedInputChannels: selectedInputChannels)
 
@@ -189,15 +278,49 @@ final class CoreAudioRecorder: @unchecked Sendable {
         }
     }
 
-    /// Stops the current recording
-    func stopRecording() {
+    /// Stops the current recording. When `keepStandby` is true and audio capture was healthy,
+    /// seamlessly hands off the running AUHAL into zero-write standby mode and returns `true`.
+    @discardableResult
+    func stopRecording(keepStandby: Bool = false) -> Bool {
         guard isRecording || audioFile != nil else {
-            return
+            if isStandbyActive && !keepStandby {
+                stopStandby(teardown: false)
+            }
+            return isStandbyActive
+        }
+
+        if keepStandby && isRecording && audioUnit != nil {
+            // Zero-gap atomic handoff from active capture to passive standby.
+            isStandbyActive = true
+            standbyActive.store(true, ordering: .releasing)
+            isRecording = false
+            recordingActive.store(false, ordering: .releasing)
+
+            waitForCaptureCallbacksToFinish()
+            drainAudioProcessingQueue()
+            logDroppedInputBufferCounters(context: "stop-standby")
+
+            let shouldInvalidatePreparation = capturedTooLittleAudio()
+            closeOutputFile()
+            recordingURL = nil
+            resetMeters()
+
+            if shouldInvalidatePreparation {
+                logger.notice(
+                    "Recording captured less than 150 ms of audio; stopping standby and discarding the prepared audio input"
+                )
+                stopStandby(teardown: true)
+                return false
+            }
+
+            return true
         }
 
         let wasRecording = isRecording
         isRecording = false
         recordingActive.store(false, ordering: .releasing)
+        isStandbyActive = false
+        standbyActive.store(false, ordering: .releasing)
 
         if wasRecording, let unit = audioUnit {
             let stopStatus = AudioOutputUnitStop(unit)
@@ -229,6 +352,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
         }
 
         resetMeters()
+        return false
     }
 
     /// Check after writes finish, before closing the file.
@@ -770,6 +894,8 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
     private func teardownPreparedAudioUnit() {
         recordingActive.store(false, ordering: .releasing)
+        standbyActive.store(false, ordering: .releasing)
+        isStandbyActive = false
         if let unit = audioUnit {
             AudioOutputUnitStop(unit)
             waitForRenderCallbacksToFinish()
@@ -843,10 +969,23 @@ final class CoreAudioRecorder: @unchecked Sendable {
             renderCallbacksInFlight.wrappingDecrement(ordering: .acquiringAndReleasing)
         }
 
-        guard let audioUnit = audioUnit,
-            recordingActive.load(ordering: .acquiring)
-        else {
+        guard let audioUnit = audioUnit else {
             return noErr
+        }
+
+        let isCapturing = recordingActive.load(ordering: .acquiring)
+        let isStandby = !isCapturing && standbyActive.load(ordering: .acquiring)
+        guard isCapturing || isStandby else {
+            return noErr
+        }
+
+        if isCapturing {
+            captureCallbacksInFlight.wrappingIncrement(ordering: .acquiringAndReleasing)
+        }
+        defer {
+            if isCapturing {
+                captureCallbacksInFlight.wrappingDecrement(ordering: .acquiringAndReleasing)
+            }
         }
 
         let channelCount = captureChannelCount
@@ -857,7 +996,9 @@ final class CoreAudioRecorder: @unchecked Sendable {
             requiredSamples <= renderBufferSize,
             requiredSamples <= inputBufferCapacitySamples
         else {
-            droppedInputBuffersCapacity.wrappingIncrement(ordering: .relaxed)
+            if isCapturing {
+                droppedInputBuffersCapacity.wrappingIncrement(ordering: .relaxed)
+            }
             return noErr
         }
 
@@ -873,7 +1014,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
             )
         )
 
-        // Render audio from the input
+        // Render audio from the input (draining HAL cleanly even during passive standby)
         let status = AudioUnitRender(
             audioUnit,
             ioActionFlags,
@@ -885,6 +1026,10 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
         if status != noErr {
             return status
+        }
+
+        guard isCapturing else {
+            return noErr
         }
 
         // Calculate audio meters from input buffer
@@ -1023,6 +1168,12 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
     private func waitForRenderCallbacksToFinish() {
         while renderCallbacksInFlight.load(ordering: .acquiring) > 0 {
+            usleep(200)
+        }
+    }
+
+    private func waitForCaptureCallbacksToFinish() {
+        while captureCallbacksInFlight.load(ordering: .acquiring) > 0 {
             usleep(200)
         }
     }

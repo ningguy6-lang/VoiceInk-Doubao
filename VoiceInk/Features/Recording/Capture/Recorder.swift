@@ -11,18 +11,58 @@ class Recorder: NSObject, ObservableObject {
     let deviceManager = AudioDeviceManager.shared
     private var lifecycleCancellable: AnyCancellable?
     var recordingDeviceChangeObserver: NSObjectProtocol?
+    private var bluetoothPrewarmObserver: NSObjectProtocol?
     var recordingDeviceNotificationTask: Task<Void, Never>?
     private var didTouchMediaController = false
     private var didTouchPlaybackController = false
     /// Dedicated serial queue for hardware setup.
     let audioSetupQueue = DispatchQueue(label: "com.prakashjoshipax.voiceink.audioSetup", qos: .userInitiated)
     private let recordingAudioActionDelayNanoseconds: UInt64 = 220_000_000
+    private let bluetoothReconnectGraceNanoseconds: UInt64 = 200_000_000
     private var audioMuteTask: Task<Void, Never>?
     private var mediaPauseTask: Task<Void, Never>?
     private var audioRestorationTask: Task<Void, Never>?
     private var prepareTask: Task<Void, Never>?
+    private var bluetoothStandbyExpiryTask: Task<Void, Never>?
     private var playbackSessionID: UUID?
+    private var activeRecordingUsesBluetooth = false
     private let smoothedLevels = OSAllocatedUnfairLock<(average: Float, peak: Float)>(initialState: (0, 0))
+
+    /// Bridges a synchronous `audioSetupQueue.async` kickoff directly into async/await
+    /// without paying an extra MainActor hop before hardware capture begins.
+    private final class HardwareStartAttempt: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock<
+            (result: Result<Void, Error>?, continuation: CheckedContinuation<Void, Error>?)
+        >(initialState: (nil, nil))
+
+        func complete(_ result: Result<Void, Error>) {
+            let continuation: CheckedContinuation<Void, Error>? = lock.withLock { state in
+                if let existing = state.continuation {
+                    state.continuation = nil
+                    return existing
+                }
+                state.result = result
+                return nil
+            }
+            continuation?.resume(with: result)
+        }
+
+        func wait() async throws {
+            try await withCheckedThrowingContinuation { continuation in
+                let immediateResult: Result<Void, Error>? = lock.withLock { state in
+                    if let result = state.result {
+                        state.result = nil
+                        return result
+                    }
+                    state.continuation = continuation
+                    return nil
+                }
+                if let immediateResult {
+                    continuation.resume(with: immediateResult)
+                }
+            }
+        }
+    }
 
     /// Audio chunk callback for streaming. Can be updated while recording;
     /// changes are forwarded to the live CoreAudioRecorder.
@@ -51,6 +91,8 @@ class Recorder: NSObject, ObservableObject {
         ).sink { [weak self] event in
             Task { @MainActor in
                 guard let self else { return }
+                self.bluetoothStandbyExpiryTask?.cancel()
+                self.bluetoothStandbyExpiryTask = nil
                 self.invalidatePreparedAudioUnit()
                 switch event {
                 case .audioDeviceChanged:
@@ -63,26 +105,35 @@ class Recorder: NSObject, ObservableObject {
             }
         }
         setupRecordingDeviceChangeObserver()
+        bluetoothPrewarmObserver = NotificationCenter.default.addObserver(
+            forName: .bluetoothMicrophonePrewarmModeChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.handleBluetoothPrewarmModeChanged()
+            }
+        }
         scheduleDeferredPrepare(delayNanoseconds: 350_000_000, reason: "init")
     }
 
     func startRecording(toOutputFile url: URL) async throws {
+        try await beginStartingRecording(toOutputFile: url).value
+    }
+
+    /// Dispatches CoreAudio hardware startup synchronously on `audioSetupQueue` before returning,
+    /// allowing HUD rendering, mode detection, and streaming session setup to overlap with mic wake-up.
+    func beginStartingRecording(toOutputFile url: URL) -> Task<Void, Error> {
         prepareTask?.cancel()
         prepareTask = nil
+        bluetoothStandbyExpiryTask?.cancel()
+        bluetoothStandbyExpiryTask = nil
 
-        var resolution = deviceManager.resolveCurrentRecordingDevice()
-        if resolution.deviceID == nil {
+        var initialResolution = deviceManager.resolveCurrentRecordingDevice()
+        if initialResolution.deviceID == nil {
             deviceManager.refreshAvailableDevicesSynchronously()
-            resolution = deviceManager.resolveCurrentRecordingDevice()
+            initialResolution = deviceManager.resolveCurrentRecordingDevice()
         }
-        guard var deviceID = resolution.deviceID else {
-            onAudioChunk = nil
-            throw RecorderError.noUsableMicrophone(
-                internalMicrophoneBlockedByClosedLid: resolution.internalMicrophoneBlockedByClosedLid
-            )
-        }
-
-        deviceManager.beginRecordingSetup(deviceID: deviceID)
 
         let playbackSessionID: UUID
         if UserDefaults.standard.bool(forKey: "isPauseMediaEnabled") || didTouchPlaybackController {
@@ -99,98 +150,188 @@ class Recorder: NSObject, ObservableObject {
         }
         audioRestorationTask?.cancel()
         audioRestorationTask = nil
+        // Pause external media early (releasing Bluetooth A2DP if playing),
+        // but defer system mute until after hardware start succeeds so the start chime is never muted.
         if UserDefaults.standard.bool(forKey: "isPauseMediaEnabled") {
             pauseMedia(sessionID: playbackSessionID)
-        }
-        if UserDefaults.standard.bool(forKey: "isSystemMuteEnabled") {
-            muteSystemAudio(sessionID: playbackSessionID)
         }
 
         let coreAudioRecorder = recorder ?? CoreAudioRecorder()
         coreAudioRecorder.onAudioChunk = onAudioChunk
         recorder = coreAudioRecorder
 
-        do {
+        let immediateDeviceID = initialResolution.deviceID
+        let immediateAttempt: HardwareStartAttempt?
+        if let deviceID = immediateDeviceID {
+            deviceManager.beginRecordingSetup(deviceID: deviceID)
+            let selectedChannels = deviceManager.selectedInputChannels(for: deviceID)
+            let attempt = HardwareStartAttempt()
+            audioSetupQueue.async {
+                do {
+                    try coreAudioRecorder.startRecording(
+                        toOutputFile: url,
+                        deviceID: deviceID,
+                        selectedInputChannels: selectedChannels
+                    )
+                    attempt.complete(.success(()))
+                } catch {
+                    attempt.complete(.failure(error))
+                }
+            }
+            immediateAttempt = attempt
+        } else {
+            immediateAttempt = nil
+        }
+
+        return Task { @MainActor [self] in
+            var deviceID: AudioDeviceID
+            var resolution = initialResolution
+
+            if let immediateDeviceID {
+                deviceID = immediateDeviceID
+            } else {
+                // Bluetooth headsets mid-reconnect on desktops with no built-in mic can briefly report
+                // zero CoreAudio input devices; give CoreAudio one short grace retry before failing.
+                if !resolution.internalMicrophoneBlockedByClosedLid && deviceManager.availableDevices.isEmpty {
+                    try? await Task.sleep(nanoseconds: bluetoothReconnectGraceNanoseconds)
+                    guard self.playbackSessionID == playbackSessionID else {
+                        throw CancellationError()
+                    }
+                    deviceManager.refreshAvailableDevicesSynchronously()
+                    resolution = deviceManager.resolveCurrentRecordingDevice()
+                }
+
+                guard let resolvedDeviceID = resolution.deviceID else {
+                    if self.playbackSessionID == playbackSessionID {
+                        await stopRecording()
+                    }
+                    onAudioChunk = nil
+                    throw RecorderError.noUsableMicrophone(
+                        internalMicrophoneBlockedByClosedLid: resolution.internalMicrophoneBlockedByClosedLid
+                    )
+                }
+
+                deviceID = resolvedDeviceID
+                deviceManager.beginRecordingSetup(deviceID: deviceID)
+            }
+
             do {
-                try await startHardwareRecording(coreAudioRecorder, to: url, deviceID: deviceID)
-            } catch let initialError {
-                let isClosedLidInternalMic = deviceManager.isClamshellClosed
-                    && deviceManager.isInternalMicrophone(deviceID)
-                let isAudioSystemStopped = (initialError as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError
+                do {
+                    if let immediateAttempt {
+                        try await immediateAttempt.wait()
+                    } else {
+                        try await startHardwareRecording(coreAudioRecorder, to: url, deviceID: deviceID)
+                    }
+                } catch let initialError {
+                    guard self.playbackSessionID == playbackSessionID else {
+                        throw CancellationError()
+                    }
 
-                var recovered = false
-                if !isClosedLidInternalMic && !isAudioSystemStopped {
-                    // Bluetooth HFP microphones (e.g., earbuds waking from idle) can transiently fail StartIO once.
-                    logger.warning(
-                        "Primary audio start failed on deviceID=\(deviceID, privacy: .public), retrying once after fresh AUHAL setup: \(initialError, privacy: .public)"
-                    )
-                    await withCheckedContinuation { continuation in
-                        audioSetupQueue.async {
-                            coreAudioRecorder.invalidatePreparation()
-                            continuation.resume()
+                    let isClosedLidInternalMic = deviceManager.isClamshellClosed
+                        && deviceManager.isInternalMicrophone(deviceID)
+                    let isAudioSystemStopped = (initialError as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError
+
+                    var recovered = false
+                    if !isClosedLidInternalMic && !isAudioSystemStopped {
+                        // Bluetooth HFP microphones (e.g., earbuds waking from idle) can transiently fail StartIO once.
+                        logger.warning(
+                            "Primary audio start failed on deviceID=\(deviceID, privacy: .public), retrying once after fresh AUHAL setup: \(initialError, privacy: .public)"
+                        )
+                        await withCheckedContinuation { continuation in
+                            audioSetupQueue.async {
+                                coreAudioRecorder.invalidatePreparation()
+                                continuation.resume()
+                            }
+                        }
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        guard self.playbackSessionID == playbackSessionID else {
+                            throw CancellationError()
+                        }
+                        deviceManager.refreshAvailableDevicesSynchronously()
+                        if deviceManager.isDeviceUsableForRecording(deviceID) {
+                            if (try? await startHardwareRecording(coreAudioRecorder, to: url, deviceID: deviceID)) != nil {
+                                recovered = true
+                            }
                         }
                     }
-                    try? await Task.sleep(nanoseconds: 120_000_000)
-                    deviceManager.refreshAvailableDevicesSynchronously()
-                    if deviceManager.isDeviceUsableForRecording(deviceID) {
-                        if (try? await startHardwareRecording(coreAudioRecorder, to: url, deviceID: deviceID)) != nil {
-                            recovered = true
+
+                    if !recovered {
+                        guard self.playbackSessionID == playbackSessionID else {
+                            throw CancellationError()
                         }
+                        deviceManager.refreshAvailableDevicesSynchronously()
+                        let retryResolution = deviceManager.resolveCurrentRecordingDevice(excluding: deviceID)
+                        guard !isAudioSystemStopped,
+                            let fallbackDeviceID = retryResolution.deviceID
+                        else {
+                            throw initialError
+                        }
+
+                        logger.notice(
+                            "Falling back from unavailable deviceID=\(deviceID, privacy: .public) to fallbackDeviceID=\(fallbackDeviceID, privacy: .public)"
+                        )
+                        deviceID = fallbackDeviceID
+                        deviceManager.beginRecordingSetup(deviceID: fallbackDeviceID)
+                        try await startHardwareRecording(coreAudioRecorder, to: url, deviceID: fallbackDeviceID)
                     }
                 }
 
-                if !recovered {
-                    deviceManager.refreshAvailableDevicesSynchronously()
-                    let retryResolution = deviceManager.resolveCurrentRecordingDevice(excluding: deviceID)
-                    guard !isAudioSystemStopped,
-                        let fallbackDeviceID = retryResolution.deviceID
-                    else {
-                        throw initialError
-                    }
-
-                    logger.notice(
-                        "Falling back from unavailable deviceID=\(deviceID, privacy: .public) to fallbackDeviceID=\(fallbackDeviceID, privacy: .public)"
-                    )
-                    deviceID = fallbackDeviceID
-                    deviceManager.beginRecordingSetup(deviceID: fallbackDeviceID)
-                    try await startHardwareRecording(coreAudioRecorder, to: url, deviceID: fallbackDeviceID)
+                guard self.playbackSessionID == playbackSessionID else {
+                    throw CancellationError()
                 }
-            }
 
-            ScreenSleepPreventer.shared.startPreventingSleep()
-            deviceManager.recordingDidStart(deviceID: deviceID)
-            showRecordingDeviceNotification(for: deviceID)
-            resetAudioMeter()
-        } catch {
-            logger.error(
-                "Failed to start recording deviceID=\(deviceID, privacy: .public) file=\(url.lastPathComponent, privacy: .public) error=\(error, privacy: .public)"
-            )
-            await stopRecording()
-            if (error as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError {
-                throw RecorderError.audioSystemNotRunning
+                activeRecordingUsesBluetooth = deviceManager.isBluetoothDevice(deviceID)
+                if UserDefaults.standard.bool(forKey: "isSystemMuteEnabled") {
+                    muteSystemAudio(sessionID: playbackSessionID)
+                }
+                ScreenSleepPreventer.shared.startPreventingSleep()
+                deviceManager.recordingDidStart(deviceID: deviceID)
+                showRecordingDeviceNotification(for: deviceID)
+                resetAudioMeter()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                logger.error(
+                    "Failed to start recording deviceID=\(deviceID, privacy: .public) file=\(url.lastPathComponent, privacy: .public) error=\(error, privacy: .public)"
+                )
+                if self.playbackSessionID == playbackSessionID {
+                    await stopRecording()
+                }
+                if (error as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError {
+                    throw RecorderError.audioSystemNotRunning
+                }
+                throw RecorderError.couldNotStartRecording
             }
-            throw RecorderError.couldNotStartRecording
         }
     }
 
-    func stopRecording() async {
+    func stopRecording(allowBluetoothStandby: Bool = false) async {
         recordingDeviceNotificationTask?.cancel()
         recordingDeviceNotificationTask = nil
-        let playbackSessionID = self.playbackSessionID
+        bluetoothStandbyExpiryTask?.cancel()
+        bluetoothStandbyExpiryTask = nil
+        let stoppedSessionID = self.playbackSessionID
+        self.playbackSessionID = nil
+        let usedBluetooth = activeRecordingUsesBluetooth
+        activeRecordingUsesBluetooth = false
         audioMuteTask?.cancel()
         audioMuteTask = nil
         mediaPauseTask?.cancel()
         mediaPauseTask = nil
+
+        let prewarmMode = BluetoothMicrophonePrewarmMode.current
+        let shouldKeepStandby = allowBluetoothStandby && usedBluetooth && prewarmMode != .off
+
         // Capture current recorder to stop it on the serial hardware queue.
         let currentRecorder = self.recorder
 
-        await withCheckedContinuation { continuation in
+        let keptStandby: Bool = await withCheckedContinuation { continuation in
             audioSetupQueue.async {
-                currentRecorder?.stopRecording()
-                continuation.resume()
+                let remainedStandby = currentRecorder?.stopRecording(keepStandby: shouldKeepStandby) ?? false
+                continuation.resume(returning: remainedStandby)
             }
         }
-        guard self.playbackSessionID == playbackSessionID else { return }
+        guard self.playbackSessionID == nil else { return }
         onAudioChunk = nil
 
         resetAudioMeter()
@@ -198,13 +339,13 @@ class Recorder: NSObject, ObservableObject {
         audioRestorationTask?.cancel()
         let shouldRestoreMute = didTouchMediaController
         let shouldRestorePlayback = didTouchPlaybackController
-        if let playbackSessionID, (shouldRestoreMute || shouldRestorePlayback) {
+        if let stoppedSessionID, (shouldRestoreMute || shouldRestorePlayback) {
             audioRestorationTask = Task {
                 if shouldRestoreMute {
-                    await MediaController.shared.unmuteSystemAudio(sessionID: playbackSessionID)
+                    await MediaController.shared.unmuteSystemAudio(sessionID: stoppedSessionID)
                 }
                 if shouldRestorePlayback {
-                    await PlaybackController.shared.resumeMedia(sessionID: playbackSessionID)
+                    await PlaybackController.shared.resumeMedia(sessionID: stoppedSessionID)
                 }
             }
         } else {
@@ -212,6 +353,14 @@ class Recorder: NSObject, ObservableObject {
         }
         ScreenSleepPreventer.shared.stopPreventingSleep()
         deviceManager.recordingDidStop()
+
+        if keptStandby {
+            if prewarmMode == .keepWarmBriefly {
+                scheduleBluetoothStandbyExpiry()
+            }
+        } else if allowBluetoothStandby && usedBluetooth && prewarmMode == .alwaysWarm {
+            scheduleDeferredPrepare(delayNanoseconds: 250_000_000, reason: "rearm-bluetooth-standby")
+        }
     }
 
     private func muteSystemAudio(sessionID: UUID) {
@@ -253,8 +402,10 @@ class Recorder: NSObject, ObservableObject {
             return
         }
 
-        // Never pre-open Bluetooth mics while idle; AUHAL initialization triggers A2DP->HFP SCO switch.
-        guard !deviceManager.isBluetoothDevice(deviceID) else {
+        let isBluetooth = deviceManager.isBluetoothDevice(deviceID)
+        let prewarmMode = BluetoothMicrophonePrewarmMode.current
+        if isBluetooth && prewarmMode != .alwaysWarm {
+            // Preserve A2DP music quality while idle unless the user explicitly opted into Always Warm.
             return
         }
 
@@ -265,12 +416,69 @@ class Recorder: NSObject, ObservableObject {
         let selectedChannels = deviceManager.selectedInputChannels(for: deviceID)
         audioSetupQueue.async { [logger] in
             do {
-                try coreAudioRecorder.prepare(deviceID: deviceID, selectedInputChannels: selectedChannels)
+                if isBluetooth {
+                    try coreAudioRecorder.startStandby(deviceID: deviceID, selectedInputChannels: selectedChannels)
+                } else {
+                    try coreAudioRecorder.prepare(deviceID: deviceID, selectedInputChannels: selectedChannels)
+                }
             } catch {
                 logger.warning(
                     "Recorder prepare failed reason=\(reason, privacy: .public) deviceID=\(deviceID, privacy: .public) error=\(error, privacy: .public)"
                 )
             }
+        }
+    }
+
+    private func handleBluetoothPrewarmModeChanged() {
+        bluetoothStandbyExpiryTask?.cancel()
+        bluetoothStandbyExpiryTask = nil
+        prepareTask?.cancel()
+        prepareTask = nil
+
+        guard !deviceManager.isRecordingActive else { return }
+
+        switch BluetoothMicrophonePrewarmMode.current {
+        case .off:
+            stopBluetoothStandby(reason: "setting-disabled")
+        case .keepWarmBriefly:
+            // If standby is already active (e.g. switched from Always Warm -> 60s hold), arm the expiry timer.
+            if let coreAudioRecorder = recorder {
+                audioSetupQueue.async { [weak self] in
+                    let isWarm = coreAudioRecorder.isStandbyWarm
+                    guard isWarm else { return }
+                    Task { @MainActor [weak self] in
+                        self?.scheduleBluetoothStandbyExpiry()
+                    }
+                }
+            }
+        case .alwaysWarm:
+            schedulePrepareForCurrentDevice(reason: "bluetooth-prewarm-always")
+        }
+    }
+
+    private func scheduleBluetoothStandbyExpiry() {
+        bluetoothStandbyExpiryTask?.cancel()
+        let holdSeconds = BluetoothMicrophonePrewarmMode.briefHoldDurationSeconds
+        bluetoothStandbyExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(holdSeconds))
+            guard !Task.isCancelled, let self,
+                !self.deviceManager.isRecordingActive,
+                BluetoothMicrophonePrewarmMode.current == .keepWarmBriefly
+            else {
+                return
+            }
+            self.stopBluetoothStandby(reason: "brief-hold-expired")
+        }
+    }
+
+    private func stopBluetoothStandby(reason: String) {
+        bluetoothStandbyExpiryTask?.cancel()
+        bluetoothStandbyExpiryTask = nil
+        guard let coreAudioRecorder = recorder else { return }
+        audioSetupQueue.async { [logger] in
+            guard coreAudioRecorder.isStandbyWarm else { return }
+            coreAudioRecorder.stopStandby(teardown: true)
+            logger.notice("Released Bluetooth standby warm mode reason=\(reason, privacy: .public)")
         }
     }
 
@@ -334,11 +542,15 @@ class Recorder: NSObject, ObservableObject {
 
     deinit {
         prepareTask?.cancel()
+        bluetoothStandbyExpiryTask?.cancel()
         recordingDeviceNotificationTask?.cancel()
         audioMuteTask?.cancel()
         mediaPauseTask?.cancel()
         audioRestorationTask?.cancel()
         if let observer = recordingDeviceChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = bluetoothPrewarmObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         recorder?.teardown()

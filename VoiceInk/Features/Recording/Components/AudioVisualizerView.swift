@@ -87,6 +87,73 @@ struct StaticVisualizer: View {
     }
 }
 
+/// Shown while hardware audio capture is waking up (e.g., Bluetooth HFP/SCO handshake).
+/// Fast starts (< 140 ms) see only a brief amber wave with zero text flicker;
+/// longer starts smoothly reveal a compact status label inside the same footprint.
+struct ConnectingVisualizer: View {
+    let color: Color
+
+    @State private var showStatusLabel = false
+
+    private let barCount = 15
+    private let barWidth: CGFloat = 3
+    private let barSpacing: CGFloat = 2
+    private let minHeight: CGFloat = 4
+    private let maxWaveHeight: CGFloat = 11
+    private let frameHeight: CGFloat = 28
+
+    private var totalWidth: CGFloat {
+        CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing
+    }
+
+    var body: some View {
+        Group {
+            if showStatusLabel {
+                VStack(spacing: 4) {
+                    Text("连接麦克风")
+                        .foregroundColor(color.opacity(0.95))
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+
+                    ProgressAnimation(color: color, animationSpeed: 0.16)
+                }
+                .transition(.opacity)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+                    let time = context.date.timeIntervalSinceReferenceDate
+                    Canvas { graphics, size in
+                        let radius = barWidth / 2
+                        let midY = size.height / 2
+                        for index in 0..<barCount {
+                            let phase = Double(index) * 0.45
+                            let wave = sin(time * 7.5 - phase) * 0.5 + 0.5
+                            let height = minHeight + CGFloat(wave) * (maxWaveHeight - minHeight)
+                            let opacity = 0.35 + wave * 0.55
+                            let x = CGFloat(index) * (barWidth + barSpacing)
+                            let rect = CGRect(x: x, y: midY - height / 2, width: barWidth, height: height)
+                            graphics.fill(
+                                Path(roundedRect: rect, cornerRadius: radius),
+                                with: .color(color.opacity(opacity))
+                            )
+                        }
+                    }
+                    .frame(width: totalWidth, height: frameHeight)
+                }
+                .transition(.opacity)
+            }
+        }
+        .frame(width: totalWidth, height: frameHeight)
+        .task {
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                showStatusLabel = true
+            }
+        }
+    }
+}
+
 // MARK: - Processing Status Display
 
 struct ProcessingStatusDisplay: View {

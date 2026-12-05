@@ -6,6 +6,8 @@ struct AudioSetupView: View {
     @ObservedObject private var audioDeviceManager = AudioDeviceManager.shared
     @ObservedObject private var mediaController = MediaController.shared
     @ObservedObject private var playbackController = PlaybackController.shared
+    @AppStorage(BluetoothMicrophonePrewarmMode.settingsKey)
+    private var bluetoothPrewarmModeRaw = BluetoothMicrophonePrewarmMode.off.rawValue
     @State private var microphoneSourceBeforePriorityOrder: MicrophoneSourceSelection = .systemDefault
     @State private var refreshIconRotation = 0.0
 
@@ -31,6 +33,21 @@ struct AudioSetupView: View {
                     } header: {
                         Text("麦克风优先级")
                     }
+                }
+
+                Section {
+                    Picker("蓝牙麦克风预热", selection: bluetoothPrewarmSelection) {
+                        ForEach(BluetoothMicrophonePrewarmMode.allCases) { mode in
+                            Text(mode.displayTitle).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                } header: {
+                    Text("蓝牙麦克风优化")
+                } footer: {
+                    Text(bluetoothPrewarmMode.summaryDescription)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -116,6 +133,21 @@ struct AudioSetupView: View {
                 availablePriorityDeviceRow(for: device)
             }
         }
+    }
+
+    private var bluetoothPrewarmMode: BluetoothMicrophonePrewarmMode {
+        BluetoothMicrophonePrewarmMode(rawValue: bluetoothPrewarmModeRaw) ?? .off
+    }
+
+    private var bluetoothPrewarmSelection: Binding<BluetoothMicrophonePrewarmMode> {
+        Binding(
+            get: { bluetoothPrewarmMode },
+            set: { newMode in
+                guard newMode.rawValue != bluetoothPrewarmModeRaw else { return }
+                bluetoothPrewarmModeRaw = newMode.rawValue
+                NotificationCenter.default.post(name: .bluetoothMicrophonePrewarmModeChanged, object: nil)
+            }
+        )
     }
 
     private var inputRouteSelection: Binding<InputRoute> {

@@ -21,4 +21,5 @@ extension Notification.Name {
     static let wordReplacementsDidChange = Notification.Name("wordReplacementsDidChange")
     static let openFileForTranscription = Notification.Name("openFileForTranscription")
     static let recordingDeviceChangeRequired = Notification.Name("recordingDeviceChangeRequired")
+    static let bluetoothMicrophonePrewarmModeChanged = Notification.Name("bluetoothMicrophonePrewarmModeChanged")
 }

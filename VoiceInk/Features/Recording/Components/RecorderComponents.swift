@@ -42,10 +42,16 @@ struct RecorderRecordButton: View {
     let action: () -> Void
 
     private var visualState: VisualState {
+        Self.visualState(for: recordingState)
+    }
+
+    static func visualState(for recordingState: RecordingState) -> VisualState {
         switch recordingState {
         case .idle, .busy:
             return .ready
-        case .starting, .recording:
+        case .starting:
+            return .connecting
+        case .recording:
             return .recording
         case .transcribing, .enhancing:
             return .processing
@@ -95,6 +101,13 @@ struct RecorderRecordButton: View {
                 border: Color(red: 0.42, green: 0.42, blue: 0.44),
                 mark: Color(red: 0.78, green: 0.78, blue: 0.80)
             )
+        case .connecting:
+            let amber = Color.orange
+            return StateColors(
+                surface: amber.opacity(0.90),
+                border: amber.opacity(0.98),
+                mark: .white
+            )
         case .recording:
             let red = AppTheme.Status.error
             return StateColors(
@@ -118,6 +131,8 @@ struct RecorderRecordButton: View {
             RoundedRectangle(cornerRadius: 2.2, style: .continuous)
                 .fill(colors.mark)
                 .frame(width: 8, height: 8)
+        case .connecting:
+            ConnectingDotIndicator(color: colors.mark)
         case .processing:
             ProcessingIndicator(color: colors.mark)
         }
@@ -128,7 +143,7 @@ struct RecorderRecordButton: View {
         case .idle:
             return String(localized: "Start recording")
         case .starting:
-            return String(localized: "Starting recording")
+            return String(localized: "Connecting microphone")
         case .recording:
             return String(localized: "Stop recording")
         case .transcribing:
@@ -140,8 +155,9 @@ struct RecorderRecordButton: View {
         }
     }
 
-    private enum VisualState: Equatable {
+    enum VisualState: Equatable {
         case ready
+        case connecting
         case recording
         case processing
     }
@@ -177,6 +193,26 @@ struct RecorderCloseButton: View {
         }
         .buttonStyle(.plain)
         .help("Close")
+    }
+}
+
+// MARK: - Connecting Indicator
+
+struct ConnectingDotIndicator: View {
+    @State private var isPulsing = false
+    let color: Color
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 6.5, height: 6.5)
+            .scaleEffect(isPulsing ? 1.08 : 0.72)
+            .opacity(isPulsing ? 1.0 : 0.45)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.45).repeatForever(autoreverses: true)) {
+                    isPulsing = true
+                }
+            }
     }
 }
 
@@ -479,6 +515,10 @@ struct RecorderStatusDisplay: View {
                 ProcessingStatusDisplay(mode: .enhancing, color: .white).transition(.opacity)
             } else if currentState == .transcribing {
                 ProcessingStatusDisplay(mode: .transcribing, color: .white).transition(.opacity)
+            } else if currentState == .starting {
+                ConnectingVisualizer(color: .orange)
+                    .scaleEffect(y: menuBarHeight != nil ? min(1.0, (menuBarHeight! - 8) / 25) : 1.0, anchor: .center)
+                    .transition(.opacity)
             } else if currentState == .recording {
                 AudioVisualizer(
                     audioMeterProvider: audioMeterProvider,
@@ -493,7 +533,7 @@ struct RecorderStatusDisplay: View {
                     .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: currentState)
+        .animation(.easeInOut(duration: 0.16), value: currentState)
     }
 }
 

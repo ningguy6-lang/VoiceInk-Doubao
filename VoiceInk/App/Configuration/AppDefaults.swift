@@ -31,6 +31,47 @@ enum BackgroundWindowSettings {
     static let launchSilentlyInMenuBarKey = "LaunchSilentlyInMenuBar"
 }
 
+enum BluetoothMicrophonePrewarmMode: String, CaseIterable, Identifiable {
+    case off = "off"
+    case keepWarmBriefly = "keepWarmBriefly"
+    case alwaysWarm = "alwaysWarm"
+
+    static let settingsKey = "BluetoothMicrophonePrewarmMode"
+    static let briefHoldDurationSeconds: TimeInterval = 60
+
+    var id: String { rawValue }
+
+    static var current: BluetoothMicrophonePrewarmMode {
+        guard let raw = UserDefaults.standard.string(forKey: settingsKey),
+              let mode = BluetoothMicrophonePrewarmMode(rawValue: raw) else {
+            return .off
+        }
+        return mode
+    }
+
+    var displayTitle: String {
+        switch self {
+        case .off:
+            return "关闭（保留高清音质）"
+        case .keepWarmBriefly:
+            return "录音后保持 60 秒（推荐蓝牙）"
+        case .alwaysWarm:
+            return "始终保持预热（极速开麦）"
+        }
+    }
+
+    var summaryDescription: String {
+        switch self {
+        case .off:
+            return "录音结束后立即释放蓝牙麦克风，始终保持高清立体声播放；冷启动时悬浮条会提示连接中，并在真正开麦瞬间发出提示音。"
+        case .keepWarmBriefly:
+            return "首次使用蓝牙录音后保持通道预热 60 秒，连续口述约 20ms 极速开麦且无音质切换杂音；空闲 60 秒后自动释放并恢复高清音乐音质。"
+        case .alwaysWarm:
+            return "持续保持蓝牙通话通道预热，随时约 20ms 极速开麦；系统菜单栏会持续显示麦克风使用指示，且蓝牙耳机将保持通话音质。"
+        }
+    }
+}
+
 enum AppDefaults {
     static func registerDefaults() {
         AutoLearnSettings.registerDefaults()
@@ -49,6 +90,7 @@ enum AppDefaults {
             "isSystemMuteEnabled": true,
             "audioResumptionDelay": 0.0,
             "isPauseMediaEnabled": false,
+            BluetoothMicrophonePrewarmMode.settingsKey: BluetoothMicrophonePrewarmMode.off.rawValue,
             CustomSoundManager.SoundType.start.builtInSoundKey: CustomSoundManager.SoundType.start.defaultBuiltInSound
                 .rawValue,
             CustomSoundManager.SoundType.stop.builtInSoundKey: CustomSoundManager.SoundType.stop.defaultBuiltInSound

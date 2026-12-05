@@ -372,4 +372,46 @@ struct PerformanceOptimizationTests {
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
         print(String(format: "[Perf] OutputFilter + ParagraphFormatter (200 iterations): %.2fms", elapsedMs))
     }
+
+    @Test func recordButtonSeparatesConnectingFromLiveRecording() {
+        #expect(RecorderRecordButton.visualState(for: .idle) == .ready)
+        #expect(RecorderRecordButton.visualState(for: .busy) == .ready)
+        #expect(RecorderRecordButton.visualState(for: .starting) == .connecting)
+        #expect(RecorderRecordButton.visualState(for: .recording) == .recording)
+        #expect(RecorderRecordButton.visualState(for: .transcribing) == .processing)
+        #expect(RecorderRecordButton.visualState(for: .enhancing) == .processing)
+    }
+
+    @Test func bluetoothMicrophonePrewarmModeDefaultsAndMetadata() {
+        let key = BluetoothMicrophonePrewarmMode.settingsKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        AppDefaults.registerDefaults()
+        #expect(BluetoothMicrophonePrewarmMode.current == .off)
+        #expect(BluetoothMicrophonePrewarmMode.briefHoldDurationSeconds == 60)
+
+        for mode in BluetoothMicrophonePrewarmMode.allCases {
+            UserDefaults.standard.set(mode.rawValue, forKey: key)
+            #expect(BluetoothMicrophonePrewarmMode.current == mode)
+            #expect(!mode.displayTitle.isEmpty)
+            #expect(!mode.summaryDescription.isEmpty)
+        }
+    }
+
+    @Test func coreAudioRecorderStandbyStopIsIdempotentWhenIdle() {
+        let recorder = CoreAudioRecorder()
+        #expect(!recorder.isStandbyWarm)
+        #expect(!recorder.isCurrentlyRecording)
+        #expect(!recorder.stopRecording(keepStandby: true))
+        recorder.stopStandby(teardown: true)
+        #expect(!recorder.isStandbyWarm)
+    }
 }
