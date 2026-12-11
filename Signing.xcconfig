@@ -1,0 +1,13 @@
+// Project defaults for Xcode. A saved local certificate also selects manual signing.
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY[sdk=macosx*] = Apple Development
+VOICEINK_SIGNING_CONFIGURATION = $(CONFIGURATION)
+#include? ".voiceink-signing.xcconfig"
+
+// A local certificate uses the same profile-free entitlements as make local-build.
+VOICEINK_ENTITLEMENTS_Debug = VoiceInk/VoiceInk.debug.entitlements
+VOICEINK_ENTITLEMENTS_Release = VoiceInk/VoiceInk.entitlements
+VOICEINK_ENTITLEMENTS_Local = VoiceInk/VoiceInk.local.entitlements
+VOICEINK_FLAGS_Local = LOCAL_BUILD
+VOICEINK_APP_ENTITLEMENTS = $(VOICEINK_ENTITLEMENTS_$(VOICEINK_SIGNING_CONFIGURATION))
+VOICEINK_APP_FLAGS = $(VOICEINK_FLAGS_$(VOICEINK_SIGNING_CONFIGURATION))

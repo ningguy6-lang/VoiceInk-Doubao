@@ -7,10 +7,9 @@ struct RecordingDeviceResolution {
     let internalMicrophoneBlockedByClosedLid: Bool
 }
 
-struct RecordingDeviceSession {
-    var isActive = false
-    var activeDeviceID: AudioDeviceID?
-    var isDeviceChangePending = false
+struct RecordingInput: Hashable {
+    let id: AudioDeviceID
+    let uid: String
 }
 
 enum RecordingDeviceChangeReason: Equatable {
@@ -19,8 +18,71 @@ enum RecordingDeviceChangeReason: Equatable {
 }
 
 struct RecordingDeviceChangeRequest {
-    let fallbackDeviceID: AudioDeviceID?
+    let id = UUID()
+    let target: RecordingInput?
+    let rollback: RecordingInput?
     let reason: RecordingDeviceChangeReason
+}
+
+struct RecordingDeviceSession {
+    private(set) var isActive = false
+    private var started = false
+    private var originalUID: String?
+    private(set) var input: RecordingInput?
+    private(set) var pending: RecordingDeviceChangeRequest?
+    private(set) var failedInputs = Set<RecordingInput>()
+    private var invalidatedTarget = false
+
+    mutating func begin(_ route: RecordingInput) {
+        self = RecordingDeviceSession()
+        isActive = true
+        input = route
+    }
+
+    mutating func start(_ route: RecordingInput) {
+        isActive = true
+        started = true
+        input = route
+        originalUID = route.uid
+    }
+
+    mutating func observe(_ usable: Set<RecordingInput>) {
+        failedInputs.formIntersection(usable)
+        if let target = pending?.target, !usable.contains(target) { invalidatedTarget = true }
+    }
+
+    mutating func allowRetry() { failedInputs.removeAll() }
+
+    mutating func request(
+        usable: Set<RecordingInput>, candidate: RecordingInput?, reason: RecordingDeviceChangeReason,
+        stalled: Bool = false
+    ) -> RecordingDeviceChangeRequest? {
+        guard started, pending == nil else { return nil }
+        let healthy = input.map(usable.contains) == true && !stalled && !invalidatedTarget
+        if healthy {
+            guard let candidate, candidate != input, candidate.uid == originalUID else { return nil }
+        } else if input == nil && candidate == nil {
+            return nil
+        }
+        if stalled, let input, candidate != input { failedInputs.insert(input) }
+        let request = RecordingDeviceChangeRequest(target: candidate, rollback: healthy ? input : nil, reason: reason)
+        invalidatedTarget = false
+        pending = request
+        return request
+    }
+
+    @discardableResult
+    mutating func finish(_ request: RecordingDeviceChangeRequest, using route: RecordingInput?) -> Bool {
+        guard pending?.id == request.id else { return false }
+        if let target = request.target, route != target {
+            failedInputs.insert(target)
+            invalidatedTarget = false
+        }
+        if let rollback = request.rollback, route == nil { failedInputs.insert(rollback) }
+        input = route
+        pending = nil
+        return true
+    }
 }
 
 extension AudioDeviceManager {
@@ -31,20 +93,17 @@ extension AudioDeviceManager {
     }
 
     func beginRecordingSetup(deviceID: AudioDeviceID) {
-        recordingDeviceSession.isActive = true
-        recordingDeviceSession.activeDeviceID = deviceID
+        recordingDeviceSession.begin(recordingInput(deviceID))
     }
 
     func recordingDidStart(deviceID: AudioDeviceID) {
-        recordingDeviceSession.isActive = true
-        recordingDeviceSession.activeDeviceID = deviceID
+        let startingInput = recordingDeviceSession.input
+        recordingDeviceSession.start(startingInput.flatMap { $0.id == deviceID ? $0 : nil } ?? recordingInput(deviceID))
+        reconcileRecordingInput()
     }
 
-    func recordingDeviceChangeFinished(activeDeviceID: AudioDeviceID? = nil) {
-        if let activeDeviceID {
-            recordingDeviceSession.activeDeviceID = activeDeviceID
-        }
-        recordingDeviceSession.isDeviceChangePending = false
+    private func recordingInput(_ id: AudioDeviceID) -> RecordingInput {
+        RecordingInput(id: id, uid: availableDevices.first { $0.id == id }?.uid ?? "")
     }
 
     func recordingDidStop() {
@@ -54,6 +113,10 @@ extension AudioDeviceManager {
     func resolveCurrentRecordingDevice(
         excluding excludedDeviceID: AudioDeviceID? = nil
     ) -> RecordingDeviceResolution {
+        resolveCurrentRecordingDevice(excludingIDs: excludedDeviceID.map { [$0] } ?? [])
+    }
+
+    private func resolveCurrentRecordingDevice(excludingIDs excluded: Set<AudioDeviceID>) -> RecordingDeviceResolution {
         let preferredCandidates = preferredRecordingDeviceIDs()
         let preferredAvailableDevice = preferredCandidates.first(where: isOperationalInputDevice)
         let internalMicrophoneBlockedByClosedLid = isClamshellClosed
@@ -61,7 +124,7 @@ extension AudioDeviceManager {
 
         // Fast path: pick the first usable preferred device without enumerating fallbacks.
         if let preferredUsable = preferredCandidates.first(where: {
-            $0 != excludedDeviceID && isDeviceUsableForRecording($0)
+            !excluded.contains($0) && isDeviceUsableForRecording($0)
         }) {
             return RecordingDeviceResolution(
                 deviceID: preferredUsable,
@@ -71,7 +134,7 @@ extension AudioDeviceManager {
 
         var seen = Set(preferredCandidates)
         let fallbackDeviceID = fallbackRecordingDeviceIDs().first { deviceID in
-            guard deviceID != excludedDeviceID, seen.insert(deviceID).inserted else { return false }
+            guard !excluded.contains(deviceID), seen.insert(deviceID).inserted else { return false }
             return isDeviceUsableForRecording(deviceID)
         }
 
@@ -139,31 +202,25 @@ extension AudioDeviceManager {
             notifyDeviceChange()
             return
         }
-        guard isClosed,
-            let activeRecordingDeviceID,
-            isInternalMicrophone(activeRecordingDeviceID)
-        else {
-            return
-        }
-
-        requestRecordingDeviceChange(reason: .closedLid)
+        reconcileRecordingInput(reason: isClosed ? .closedLid : .deviceUnavailable)
     }
 
-    func requestRecordingDeviceChange(reason: RecordingDeviceChangeReason) {
-        guard let activeDeviceID = activeRecordingDeviceID,
-            !recordingDeviceSession.isDeviceChangePending
-        else {
-            return
+    func reconcileRecordingInput(reason: RecordingDeviceChangeReason = .deviceUnavailable, stalled: Bool = false) {
+        guard isRecordingActive else { return }
+        let usable = Set(availableDevices.compactMap { device in
+            isDeviceUsableForRecording(device.id) ? RecordingInput(id: device.id, uid: device.uid) : nil
+        })
+        recordingDeviceSession.observe(usable)
+        guard recordingDeviceSession.pending == nil else { return }
+        let excluded = Set(recordingDeviceSession.failedInputs.map(\.id))
+        var target: AudioDeviceID?
+        if stalled, let id = activeRecordingDeviceID {
+            target = resolveCurrentRecordingDevice(excludingIDs: excluded.union([id])).deviceID
         }
-
-        recordingDeviceSession.isDeviceChangePending = true
-        let request = RecordingDeviceChangeRequest(
-            fallbackDeviceID: resolveCurrentRecordingDevice(excluding: activeDeviceID).deviceID,
-            reason: reason
-        )
-        NotificationCenter.default.post(
-            name: .recordingDeviceChangeRequired,
-            object: request
-        )
+        if target == nil { target = resolveCurrentRecordingDevice(excludingIDs: excluded).deviceID }
+        if let request = recordingDeviceSession.request(usable: usable, candidate: target.map(recordingInput),
+                                                        reason: reason, stalled: stalled) {
+            NotificationCenter.default.post(name: .recordingDeviceChangeRequired, object: request)
+        }
     }
 }

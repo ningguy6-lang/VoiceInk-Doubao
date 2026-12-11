@@ -51,6 +51,7 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
                 } else {
                     RecorderRecordButton(
                         recordingState: stateProvider.recordingState,
+                        isConnectingBluetooth: recorder.isConnectingBluetoothDevice,
                         action: onRecordButtonTapped
                     )
                 }
@@ -62,7 +63,8 @@ struct MiniRecorderView<S: RecorderStateProvider & ObservableObject>: View {
             RecorderStatusDisplay(
                 currentState: stateProvider.recordingState,
                 audioMeterProvider: recorder.audioMeterSnapshot,
-                accentColor: stateProvider.isRecordingInstructionSegment ? .orange : .white
+                accentColor: stateProvider.isRecordingInstructionSegment ? .orange : .white,
+                isConnectingBluetooth: recorder.isConnectingBluetoothDevice
             )
 
             Spacer(minLength: 0)

@@ -51,43 +51,27 @@ enum AudioFileSlicer {
         let tempDir = FileManager.default.temporaryDirectory
         let baseName = "voiceink-split-\(UUID().uuidString)"
 
-        let leadingURL: URL?
-        if splitFrame >= minFrames {
-            let url = tempDir.appendingPathComponent("\(baseName)-content.wav")
-            try writeSlice(
-                from: inputFile,
-                startFrame: 0,
-                frameCount: splitFrame,
-                to: url
-            )
-            leadingURL = url
-        } else {
-            leadingURL = nil
-        }
-
         let trailingFrames = totalFrames - splitFrame
-        let trailingURL: URL?
-        if trailingFrames >= minFrames {
-            let url = tempDir.appendingPathComponent("\(baseName)-instruction.wav")
-            try writeSlice(
-                from: inputFile,
-                startFrame: splitFrame,
-                frameCount: trailingFrames,
-                to: url
-            )
-            trailingURL = url
-        } else {
-            trailingURL = nil
-        }
-
-        return SlicedAudioSegments(
-            leadingURL: leadingURL,
-            trailingURL: trailingURL,
+        let result = SlicedAudioSegments(
+            leadingURL: splitFrame >= minFrames ? tempDir.appendingPathComponent("\(baseName)-content.wav") : nil,
+            trailingURL: trailingFrames >= minFrames ? tempDir.appendingPathComponent("\(baseName)-instruction.wav") : nil,
             totalDuration: totalDuration
         )
+        do {
+            if let url = result.leadingURL {
+                try writeSlice(from: inputFile, startFrame: 0, frameCount: splitFrame, to: url)
+            }
+            if let url = result.trailingURL {
+                try writeSlice(from: inputFile, startFrame: splitFrame, frameCount: trailingFrames, to: url)
+            }
+            return result
+        } catch {
+            result.cleanupTemporaryFiles()
+            throw error
+        }
     }
 
-    private static func writeSlice(
+    static func writeSlice(
         from inputFile: AVAudioFile,
         startFrame: AVAudioFramePosition,
         frameCount: AVAudioFramePosition,
@@ -95,7 +79,7 @@ enum AudioFileSlicer {
     ) throws {
         guard frameCount > 0 else { return }
 
-        let fileSettings = inputFile.fileFormat.settings
+        let fileSettings = AudioProcessor.AudioFormat.wavSettings(for: inputFile.fileFormat, frames: frameCount)
         let outputFile = try AVAudioFile(
             forWriting: destinationURL,
             settings: fileSettings,
@@ -103,20 +87,22 @@ enum AudioFileSlicer {
             interleaved: inputFile.processingFormat.isInterleaved
         )
 
+        defer { outputFile.close() }
         inputFile.framePosition = startFrame
         let chunkCapacity: AVAudioFrameCount = 16_384
         guard let buffer = AVAudioPCMBuffer(
             pcmFormat: inputFile.processingFormat,
             frameCapacity: chunkCapacity
         ) else {
-            return
+            throw CocoaError(.fileReadUnknown)
         }
 
         var remaining = frameCount
         while remaining > 0 {
+            try Task.checkCancellation()
             let framesToRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkCapacity), remaining))
             try inputFile.read(into: buffer, frameCount: framesToRead)
-            guard buffer.frameLength > 0 else { break }
+            guard buffer.frameLength > 0 else { throw CocoaError(.fileReadCorruptFile) }
             try outputFile.write(from: buffer)
             remaining -= AVAudioFramePosition(buffer.frameLength)
         }

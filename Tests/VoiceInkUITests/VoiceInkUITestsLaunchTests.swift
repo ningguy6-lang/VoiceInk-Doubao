@@ -20,6 +20,7 @@ final class VoiceInkUITestsLaunchTests: XCTestCase {
     @MainActor
     func testLaunch() throws {
         let app = XCUIApplication()
+        app.launchEnvironment["VOICEINK_UI_TEST_HOST"] = "1"
         app.launch()
 
         // Insert steps here to perform after app launch but before taking a screenshot,

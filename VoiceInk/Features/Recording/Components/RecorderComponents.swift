@@ -39,7 +39,18 @@ struct RecorderToggleButton: View {
 
 struct RecorderRecordButton: View {
     let recordingState: RecordingState
+    let isConnectingBluetooth: Bool
     let action: () -> Void
+
+    init(
+        recordingState: RecordingState,
+        isConnectingBluetooth: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.recordingState = recordingState
+        self.isConnectingBluetooth = isConnectingBluetooth
+        self.action = action
+    }
 
     private var visualState: VisualState {
         Self.visualState(for: recordingState)
@@ -143,7 +154,9 @@ struct RecorderRecordButton: View {
         case .idle:
             return String(localized: "Start recording")
         case .starting:
-            return String(localized: "Connecting microphone")
+            return isConnectingBluetooth
+                ? String(localized: "Waiting for Bluetooth microphone")
+                : String(localized: "Connecting microphone")
         case .recording:
             return String(localized: "Stop recording")
         case .transcribing:
@@ -496,17 +509,20 @@ struct RecorderStatusDisplay: View {
     let audioMeterProvider: () -> AudioMeter
     let menuBarHeight: CGFloat?
     let accentColor: Color
+    let isConnectingBluetooth: Bool
 
     init(
         currentState: RecordingState,
         audioMeterProvider: @escaping () -> AudioMeter,
         menuBarHeight: CGFloat? = nil,
-        accentColor: Color = .white
+        accentColor: Color = .white,
+        isConnectingBluetooth: Bool = false
     ) {
         self.currentState = currentState
         self.audioMeterProvider = audioMeterProvider
         self.menuBarHeight = menuBarHeight
         self.accentColor = accentColor
+        self.isConnectingBluetooth = isConnectingBluetooth
     }
 
     var body: some View {
@@ -516,7 +532,7 @@ struct RecorderStatusDisplay: View {
             } else if currentState == .transcribing {
                 ProcessingStatusDisplay(mode: .transcribing, color: .white).transition(.opacity)
             } else if currentState == .starting {
-                ConnectingVisualizer(color: .orange)
+                ConnectingVisualizer(color: .orange, isBluetooth: isConnectingBluetooth)
                     .scaleEffect(y: menuBarHeight != nil ? min(1.0, (menuBarHeight! - 8) / 25) : 1.0, anchor: .center)
                     .transition(.opacity)
             } else if currentState == .recording {

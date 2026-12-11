@@ -22,7 +22,7 @@ open ~/Downloads/VoiceInk.app
 
 ### Keep the same signing identity across local updates
 
-On the first signed build, the Makefile looks for a single Apple Development identity, then for a certificate named `VoiceInk Local Signing`, then for a single remaining valid identity. It saves the selected certificate fingerprint in `~/Library/Application Support/VoiceInk Signing/LocalSigning.xcconfig` and links it to this checkout. Later builds require the saved certificate and its private key. The build stops if that identity is missing or a different one is requested.
+On the first signed build, the Makefile looks for a single Apple Development identity, then for a certificate named `VoiceInk Local Signing`, then for a single remaining valid identity. It saves the selected certificate fingerprint in `~/Library/Application Support/VoiceInk Signing/LocalSigning.xcconfig` and links it to this checkout. Debug, Release and hosted unit tests reuse that certificate. On a Mac with an older Release-only pin, the next Make build adds the Debug setting with the same fingerprint. The build stops if the saved identity is missing or a different one is requested.
 
 To create a local code-signing identity on a Mac that has none, use Keychain Access:
 
@@ -51,9 +51,9 @@ An explicit `make local-build LOCAL_CODESIGN_IDENTITY=-` is available for testin
 
 - `make check` — verify required tools
 - `make whisper` — prepare `whisper.xcframework`
-- `make build` — build the standard Debug configuration
-- `make dev` — build and launch `VoiceInk Dev.app`
-- `make run` — launch `~/Downloads/VoiceInk.app`, or the first app found in DerivedData
+- `make build` and `make dev` — build and verify the signed Release `VoiceInk.app`. Use `make run` to open it.
+- `make local-test` — run unit regressions in a temporary, noninteractive XCTest host with isolated storage. The command cleans up the host and test home on exit. Reports are saved in `.local-build/TestResults`.
+- `make run` — verify and open the installed app in `/Applications`, with fallbacks to `~/Downloads` and this checkout's Release build
 - `make clean` — remove `~/VoiceInk-Dependencies`
 - `make help` — list all commands
 
@@ -64,7 +64,7 @@ make setup
 open VoiceInk.xcodeproj
 ```
 
-Select the `VoiceInk` scheme. Use `make local-build` for a verified local Release with the saved signing identity and the `LOCAL_BUILD` Swift flag.
+The `VoiceInk` scheme runs the signed Release. Debug is reserved for XCTest. For unit regressions, use `make local-test`. UI automation is available by explicitly enabling `VoiceInkUITests` in the scheme.
 
 ## Troubleshooting
 

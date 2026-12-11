@@ -1,4 +1,5 @@
-"""Resolve and verify the signing identity for VoiceInk's local Release builds."""
+"""Resolve and verify the signing identity for local VoiceInk builds."""
+import fcntl
 import os
 import re
 import subprocess
@@ -9,21 +10,33 @@ from pathlib import Path
 BUNDLE_ID = "com.prakashjoshipax.VoiceInk"
 PIN = Path.home() / "Library/Application Support/VoiceInk Signing/LocalSigning.xcconfig"
 CHECKOUT_PIN = Path(__file__).resolve().parents[1] / ".voiceink-signing.xcconfig"
-SETTING = "CODE_SIGN_IDENTITY[sdk=macosx*][config=Release]"
+RELEASE_SETTING = "CODE_SIGN_IDENTITY[sdk=macosx*][config=Release]"
+DEBUG_SETTING = "CODE_SIGN_IDENTITY[sdk=macosx*][config=Debug]"
 FINGERPRINT = r"[0-9A-Fa-f]{40}"
 
 
-def pinned_identity(allow_missing=False):
+def pin_settings(fingerprint):
+    return (f"{RELEASE_SETTING} = {fingerprint}\n{DEBUG_SETTING} = {fingerprint}\n"
+            f"VOICEINK_PINNED_SIGNER = {fingerprint}\nCODE_SIGN_STYLE = Manual\n"
+            "VOICEINK_SIGNING_CONFIGURATION = Local\n")
+
+
+def read_pin(allow_missing=False):
     try:
         settings = PIN.read_text()
     except FileNotFoundError:
         if CHECKOUT_PIN.is_symlink() and not allow_missing:
             raise ValueError("The saved VoiceInk signing configuration is missing. Restore it or run make pin-signing.")
-        return None
-    matches = re.findall(r"^" + re.escape(SETTING) + r" = (" + FINGERPRINT + r")$", settings, re.MULTILINE)
+        return None, False
+    matches = re.findall(r"^" + re.escape(RELEASE_SETTING) + r" = (" + FINGERPRINT + r")$", settings, re.MULTILINE)
     if len(matches) != 1:
         raise ValueError(f"Invalid signing fingerprint in {PIN}")
-    return matches[0].upper()
+    fingerprint = matches[0].upper()
+    lines = settings.splitlines()
+    debug = [line for line in lines if line.startswith(DEBUG_SETTING)]
+    if debug and debug != [f"{DEBUG_SETTING} = {matches[0]}"]:
+        raise ValueError(f"Conflicting Debug and Release signing identities in {PIN}")
+    return fingerprint, all(line in lines for line in pin_settings(fingerprint).splitlines())
 
 
 def link_checkout():
@@ -58,7 +71,7 @@ def select(valid, requested):
 def resolve(pin, requested, *, replacing):
     if requested == "-":
         if pin or replacing:
-            raise ValueError("This Release signing configuration requires a certificate. The pinned identity cannot be replaced with ad-hoc signing.")
+            raise ValueError("The pinned VoiceInk signing identity cannot be replaced with ad-hoc signing.")
         return "-"
     valid = identities()
     if pin and not replacing:
@@ -71,57 +84,65 @@ def resolve(pin, requested, *, replacing):
 
 def save_pin(fingerprint, replacing):
     PIN.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Leave the decision to sign each product to Xcode. SwiftPM static object
-    # files are link inputs; forcing bundle signing on those objects fails.
-    settings = f"{SETTING} = {fingerprint}\n"
-    with tempfile.NamedTemporaryFile(mode="w", dir=PIN.parent, delete=False) as out:
-        try:
-            out.write(settings)
-            out.flush()
-            os.fsync(out.fileno())
-            if replacing:
+    # Serialize first builds, legacy pin upgrades and explicit signer changes.
+    with (PIN.parent / ".signing.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current, up_to_date = read_pin(allow_missing=True)
+        if current and not replacing and current != fingerprint:
+            raise ValueError("Another build pinned a different signer. Retry with the saved signer.")
+        if current == fingerprint and up_to_date:
+            return
+        # Keep the original Release line readable by older checkouts.
+        settings = pin_settings(fingerprint)
+        owned_keys = {line.split(" = ", 1)[0] for line in settings.splitlines()}
+        previous = PIN.read_text().splitlines() if current else []
+        extra = [line for line in previous if line.split(" = ", 1)[0] not in owned_keys]
+        with tempfile.NamedTemporaryFile(mode="w", dir=PIN.parent, delete=False) as out:
+            try:
+                out.writelines(line + "\n" for line in extra)
+                out.write(settings)
+                out.flush()
+                os.fsync(out.fileno())
                 os.replace(out.name, PIN)
-            else:
-                try:
-                    os.link(out.name, PIN)
-                except FileExistsError:
-                    if pinned_identity() != fingerprint:
-                        raise ValueError("Another build pinned a different signer. Retry with the saved signer.")
-        finally:
-            Path(out.name).unlink(missing_ok=True)
+            finally:
+                Path(out.name).unlink(missing_ok=True)
 
 
-def verify(app, fingerprint):
+def verify(app, fingerprint, bundle_id):
+    if bundle_id not in (BUNDLE_ID, BUNDLE_ID + ".dev"):
+        raise ValueError(f"Unexpected VoiceInk bundle identifier: {bundle_id}")
     if not app.is_dir():
         raise ValueError(f"Missing application: {app}")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
+    requirement = f'identifier "{bundle_id}"'
+    if fingerprint != "-":
+        if not re.fullmatch(FINGERPRINT, fingerprint):
+            raise ValueError("A full certificate fingerprint is required for verification.")
+        requirement += f' and certificate leaf = H"{fingerprint}"'
+    subprocess.run(["/usr/bin/codesign", "--verify", "-R=" + requirement, app], check=True)
     if fingerprint == "-":
         return
-    if not re.fullmatch(FINGERPRINT, fingerprint):
-        raise ValueError("A full certificate fingerprint is required for verification.")
-    requirement = f'identifier "{BUNDLE_ID}" and certificate leaf = H"{fingerprint}"'
-    subprocess.run(["/usr/bin/codesign", "--verify", "-R=" + requirement, app], check=True)
     details = subprocess.check_output(["/usr/bin/codesign", "-d", "-r-", app], stderr=subprocess.STDOUT, text=True)
     dr = next((line.split("=>", 1)[1] for line in details.splitlines() if "designated =>" in line), "")
-    if "cdhash" in dr or f'identifier "{BUNDLE_ID}"' not in dr or "certificate" not in dr:
-        raise ValueError("Release has no stable certificate-based designated requirement.")
+    if "cdhash" in dr or f'identifier "{bundle_id}"' not in dr or "certificate" not in dr:
+        raise ValueError(f"{app.name} has no stable certificate-based designated requirement.")
 
 
 def main(args):
-    if len(args) == 3 and args[0] == "verify":
-        pin = pinned_identity()
+    if len(args) in (3, 4) and args[0] == "verify":
+        pin, _ = read_pin()
         if pin and args[1].upper() != pin:
-            raise ValueError("Release signer differs from this Mac's saved fingerprint.")
-        verify(Path(args[2]), args[1])
+            raise ValueError("App signer differs from this Mac's saved fingerprint.")
+        verify(Path(args[2]), args[1], args[3] if len(args) == 4 else BUNDLE_ID)
         return
     if len(args) != 1 or args[0] not in ("pin", "resolve"):
-        raise ValueError("Usage: local-signing.py pin | resolve | verify FINGERPRINT APP")
+        raise ValueError("Usage: local-signing.py pin | resolve | verify FINGERPRINT APP [BUNDLE_ID]")
     replacing = args[0] == "pin"
-    pin = pinned_identity(allow_missing=replacing)
+    pin, up_to_date = read_pin(allow_missing=replacing)
     signer = resolve(pin, os.environ.get("LOCAL_CODESIGN_IDENTITY", "").strip(), replacing=replacing)
     if signer != "-":
         link_checkout()
-        if replacing or signer != pin:
+        if replacing or signer != pin or not up_to_date:
             save_pin(signer, replacing)
     print(signer)
 

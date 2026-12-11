@@ -1,5 +1,5 @@
 // LocalBuild.xcconfig
-// Shared local-build settings. The optional user file pins the Release certificate.
+// Shared local-build settings. The user file pins both Debug and Release.
 CODE_SIGN_STYLE = Manual
 DEVELOPMENT_TEAM =
 PROVISIONING_PROFILE_SPECIFIER =

@@ -578,12 +578,14 @@ final class RecordingShortcutModeHandler {
             }
 
         case .hybrid:
-            if pressDuration >= hybridPressThreshold && recordingState() == .recording {
+            let state = recordingState()
+            if pressDuration >= hybridPressThreshold && (state == .recording || state == .starting) {
                 guard canHandleShortcutAction() else {
                     logDecision(action, phase: "recording", result: "ignored-engine-state")
                     return
                 }
-                logDecision(action, phase: "up", result: "stop-recording", detail: "mode=hybrid duration=\(String(format: "%.3f", pressDuration))")
+                let result = state == .starting ? "cancel-starting" : "stop-recording"
+                logDecision(action, phase: "up", result: result, detail: "mode=hybrid duration=\(String(format: "%.3f", pressDuration))")
                 await toggleRecorderPanel(modeId)
             } else {
                 logDecision(action, phase: "up", result: "hands-free", detail: "mode=hybrid duration=\(String(format: "%.3f", pressDuration))")

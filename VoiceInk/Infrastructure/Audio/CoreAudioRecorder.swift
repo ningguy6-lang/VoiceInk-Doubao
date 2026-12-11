@@ -6,7 +6,24 @@ import Foundation
 import os
 
 // MARK: - Core Audio Recorder (AUHAL-based, does not change system default device)
+struct CaptureReadinessSnapshot: Equatable, Sendable {
+    let capturedCallbacks: UInt64
+    let nonZeroSignalCallbacks: UInt64
+    let failedRenderCallbacks: UInt64
+    let lastRenderError: OSStatus
+    let isAwaitingLiveSignal: Bool
+}
+
+struct RecordingStartOutcome: Equatable, Sendable {
+    let usedWarmStandby: Bool
+    let requiresLiveSignalGate: Bool
+}
+
 final class CoreAudioRecorder: @unchecked Sendable {
+    static let liveSignalPeakThreshold: Float = 1e-6
+    static let standbyFreshnessNanoseconds: UInt64 = 350_000_000
+    static let standbyLiveSignalFreshnessNanoseconds: UInt64 = 1_000_000_000
+
     private final class InputBufferSlot: @unchecked Sendable {
         let samples: UnsafeMutablePointer<Float32>
         let capacitySamples: UInt32
@@ -29,7 +46,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "CoreAudioRecorder")
 
     private var audioUnit: AudioUnit?
-    private var audioFile: ExtAudioFileRef?
+    private let output = RecordingPCMOutput()
 
     private var isRecording = false
     private var isStandbyActive = false
@@ -41,13 +58,6 @@ final class CoreAudioRecorder: @unchecked Sendable {
     private var deviceFormat = AudioStreamBasicDescription()
     private var captureChannelCount: UInt32 = 1
     private var captureChannelSelection = AudioInputChannelSelection(deviceChannelIndices: [])
-    // Output format (16kHz mono PCM Int16 for transcription)
-    private var outputFormat = AudioStreamBasicDescription()
-
-    // Conversion buffer, used only on audioProcessingQueue.
-    private var conversionBuffer: UnsafeMutablePointer<Int16>?
-    private var conversionBufferSize: UInt32 = 0
-
     // Audio metering. Store bit patterns so the render callback never locks.
     private let averagePowerBits = ManagedAtomic<UInt32>(Float32(-160.0).bitPattern)
     private let peakPowerBits = ManagedAtomic<UInt32>(Float32(-160.0).bitPattern)
@@ -78,15 +88,53 @@ final class CoreAudioRecorder: @unchecked Sendable {
     private let recordingActive = ManagedAtomic(false)
     private let standbyActive = ManagedAtomic(false)
     private let renderCallbacksInFlight = ManagedAtomic<UInt32>(0)
+    private let capturedCallbacks = ManagedAtomic<UInt64>(0)
+    var captureProgress: UInt64 { capturedCallbacks.load(ordering: .relaxed) }
+    private let nonZeroSignalCallbacks = ManagedAtomic<UInt64>(0)
+    private let failedRenderCallbacks = ManagedAtomic<UInt64>(0)
+    private let lastRenderErrorStatus = ManagedAtomic<Int32>(noErr)
+    private let awaitingLiveSignal = ManagedAtomic<Bool>(false)
+    private let preparedSampleRateBits = ManagedAtomic<UInt64>(0)
+    private let lastStandbyRenderUptimeNs = ManagedAtomic<UInt64>(0)
+    private let lastStandbyNonZeroUptimeNs = ManagedAtomic<UInt64>(0)
     private let captureCallbacksInFlight = ManagedAtomic<UInt32>(0)
     private let droppedInputBuffersBackpressure = ManagedAtomic<UInt64>(0)
     private let droppedInputBuffersCapacity = ManagedAtomic<UInt64>(0)
-    private let writtenOutputFrames = ManagedAtomic<UInt64>(0)
+    var recordedDurationSeconds: TimeInterval { output.duration }
 
-    var recordedDurationSeconds: TimeInterval {
-        let frames = writtenOutputFrames.load(ordering: .acquiring)
-        let sampleRate = outputFormat.mSampleRate > 0 ? outputFormat.mSampleRate : 16_000.0
-        return Double(frames) / sampleRate
+    var captureReadinessSnapshot: CaptureReadinessSnapshot {
+        CaptureReadinessSnapshot(
+            capturedCallbacks: capturedCallbacks.load(ordering: .acquiring),
+            nonZeroSignalCallbacks: nonZeroSignalCallbacks.load(ordering: .acquiring),
+            failedRenderCallbacks: failedRenderCallbacks.load(ordering: .acquiring),
+            lastRenderError: lastRenderErrorStatus.load(ordering: .acquiring),
+            isAwaitingLiveSignal: awaitingLiveSignal.load(ordering: .acquiring)
+        )
+    }
+
+    /// Releases the pre-SCO digital-silence gate if HAL callbacks are flowing continuously
+    /// on a muted or hard-noise-gated Bluetooth microphone so recording never deadlocks.
+    func releaseLiveSignalGate() {
+        awaitingLiveSignal.store(false, ordering: .releasing)
+    }
+
+    /// Returns true when CoreAudio reports a different nominal sample rate than the prepared AUHAL format
+    /// (common when Bluetooth switches from A2DP to HFP/SCO during AudioOutputUnitStart).
+    func hasNominalSampleRateDrifted(for deviceID: AudioDeviceID) -> Bool {
+        let preparedBits = preparedSampleRateBits.load(ordering: .acquiring)
+        guard preparedBits != 0 else { return false }
+        let preparedRate = Double(bitPattern: preparedBits)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var sampleRate: Double = 0
+        var size = UInt32(MemoryLayout<Double>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &sampleRate) == noErr else {
+            return false
+        }
+        return sampleRate.isFinite && sampleRate > 0 && sampleRate != preparedRate
     }
 
     /// Called from the recorder processing queue with raw PCM data (16-bit, 16kHz, mono) for streaming.
@@ -119,10 +167,11 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
     /// Prepares AUHAL for the selected device without starting capture.
     func prepare(deviceID: AudioDeviceID, selectedInputChannels: [UInt32]? = nil) throws {
-        if isRecording {
-            return
-        }
+        guard !output.isOpen else { return }
+        try prepareInput(deviceID: deviceID, selectedInputChannels: selectedInputChannels)
+    }
 
+    private func prepareInput(deviceID: AudioDeviceID, selectedInputChannels: [UInt32]?) throws {
         try validateDevice(deviceID)
 
         if isPrepared(for: deviceID, selectedInputChannels: selectedInputChannels) {
@@ -131,8 +180,8 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
         if audioUnit != nil {
             logger.notice("Rebuilding prepared audio input for device \(deviceID, privacy: .public): device or capture format changed")
+            teardownPreparedAudioUnit()
         }
-        teardownPreparedAudioUnit()
         currentDeviceID = deviceID
 
         do {
@@ -159,9 +208,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
     /// without writing files, streaming chunks, or computing meters) so Bluetooth HFP/SCO
     /// stays warm for ~1–2 ms hot-starts when the user explicitly opts in.
     func startStandby(deviceID: AudioDeviceID, selectedInputChannels: [UInt32]? = nil) throws {
-        if isRecording {
-            return
-        }
+        guard !output.isOpen else { return }
 
         if isStandbyActive && isDeviceAvailable(deviceID)
             && isPrepared(for: deviceID, selectedInputChannels: selectedInputChannels)
@@ -179,6 +226,8 @@ final class CoreAudioRecorder: @unchecked Sendable {
             throw CoreAudioRecorderError.audioUnitNotInitialized
         }
 
+        lastStandbyRenderUptimeNs.store(0, ordering: .releasing)
+        lastStandbyNonZeroUptimeNs.store(0, ordering: .releasing)
         isStandbyActive = true
         standbyActive.store(true, ordering: .releasing)
         let status = AudioOutputUnitStart(unit)
@@ -194,11 +243,13 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
     /// Stops passive standby mode and optionally disposes the AUHAL so Bluetooth returns to A2DP.
     func stopStandby(teardown: Bool = true) {
-        guard !isRecording else { return }
+        guard !output.isOpen else { return }
 
         let wasStandby = isStandbyActive
         isStandbyActive = false
         standbyActive.store(false, ordering: .releasing)
+        lastStandbyRenderUptimeNs.store(0, ordering: .releasing)
+        lastStandbyNonZeroUptimeNs.store(0, ordering: .releasing)
 
         if wasStandby, let unit = audioUnit {
             let stopStatus = AudioOutputUnitStop(unit)
@@ -215,44 +266,62 @@ final class CoreAudioRecorder: @unchecked Sendable {
         }
     }
 
-    var isStandbyWarm: Bool { isStandbyActive }
+    var isStandbyWarm: Bool { standbyActive.load(ordering: .acquiring) }
 
     /// Discards an idle prepared AUHAL (including any active standby) so the next recording creates a fresh connection.
     /// Active recordings keep their existing device-switching lifecycle.
     func invalidatePreparation() {
-        guard !isRecording, audioUnit != nil || isStandbyActive else { return }
+        guard !output.isOpen, audioUnit != nil || isStandbyActive else { return }
 
         teardownPreparedAudioUnit()
         currentDeviceID = 0
         resetMeters()
     }
 
-    /// Starts recording from the specified device to the given URL (WAV format)
+    /// Starts recording from the specified device to the given URL (WAV format).
+    /// When `requireLiveSignal` is true (e.g. Bluetooth cold start), leading pure-zero pre-SCO buffers
+    /// are suppressed from WAV/streaming until the first non-zero audio packet arrives (or the gate is released).
+    @discardableResult
     func startRecording(
-        toOutputFile url: URL, deviceID: AudioDeviceID, selectedInputChannels: [UInt32]? = nil
-    ) throws {
-        // Hot-swap path when Bluetooth standby is already running for this exact device & format.
+        toOutputFile url: URL,
+        deviceID: AudioDeviceID,
+        selectedInputChannels: [UInt32]? = nil,
+        requireLiveSignal: Bool = false
+    ) throws -> RecordingStartOutcome {
+        // Hot-swap path when Bluetooth standby is already running and HAL callbacks are confirmed alive.
         if isStandbyActive && !isRecording && isDeviceAvailable(deviceID)
             && isPrepared(for: deviceID, selectedInputChannels: selectedInputChannels)
+            && hasRecentStandbyRender(withinNanoseconds: Self.standbyFreshnessNanoseconds)
         {
+            let hadLiveStandbySignal = hasRecentStandbyNonZeroSignal(
+                withinNanoseconds: Self.standbyLiveSignalFreshnessNanoseconds
+            )
+            let needsSignalGate = requireLiveSignal && !hadLiveStandbySignal
             do {
-                recordingURL = url
-                try createOutputFile(at: url)
-                resetAudioProcessingState()
+                try openRecordingFile(at: url)
+                resetReadinessCounters(requireLiveSignal: needsSignalGate)
                 isRecording = true
                 recordingActive.store(true, ordering: .releasing)
                 isStandbyActive = false
                 standbyActive.store(false, ordering: .releasing)
-                logger.notice("🎙️ Hot-started recording from standby on device \(deviceID, privacy: .public)")
-                return
+                logger.notice(
+                    "🎙️ Hot-started recording from standby on device \(deviceID, privacy: .public) liveSignalReady=\(hadLiveStandbySignal, privacy: .public)"
+                )
+                return RecordingStartOutcome(usedWarmStandby: true, requiresLiveSignalGate: needsSignalGate)
             } catch {
                 isRecording = false
-                recordingActive.store(false, ordering: .releasing)
-                closeOutputFile()
-                recordingURL = nil
+                recordingActive.store(false, ordering: .sequentiallyConsistent)
+                awaitingLiveSignal.store(false, ordering: .releasing)
                 teardownPreparedAudioUnit()
+                output.close()
+                recordingURL = nil
                 throw error
             }
+        }
+
+        if isStandbyActive && !output.isOpen {
+            logger.notice("🎙️ Standby audio stalled or mismatched on device \(deviceID, privacy: .public); rebuilding AUHAL")
+            stopStandby(teardown: true)
         }
 
         // Stop any existing recording or mismatched standby session.
@@ -261,47 +330,85 @@ final class CoreAudioRecorder: @unchecked Sendable {
         try prepare(deviceID: deviceID, selectedInputChannels: selectedInputChannels)
 
         do {
-            recordingURL = url
-
-            // The output file is per recording; the AUHAL setup above is reused.
-            try createOutputFile(at: url)
-            resetAudioProcessingState()
-
+            try openRecordingFile(at: url)
+            resetReadinessCounters(requireLiveSignal: requireLiveSignal)
             try startAudioUnit()
+            return RecordingStartOutcome(usedWarmStandby: false, requiresLiveSignalGate: requireLiveSignal)
         } catch {
             isRecording = false
-            recordingActive.store(false, ordering: .releasing)
-            closeOutputFile()
-            recordingURL = nil
+            recordingActive.store(false, ordering: .sequentiallyConsistent)
+            awaitingLiveSignal.store(false, ordering: .releasing)
             teardownPreparedAudioUnit()
+            output.close()
+            recordingURL = nil
             throw error
         }
+    }
+
+    func openRecordingFile(at url: URL) throws {
+        try output.open(at: url)
+        recordingURL = url
+        resetAudioProcessingState()
+    }
+
+    func configureReadinessForTesting(requireLiveSignal: Bool) {
+        resetReadinessCounters(requireLiveSignal: requireLiveSignal)
+    }
+
+    private func resetReadinessCounters(requireLiveSignal: Bool) {
+        capturedCallbacks.store(0, ordering: .releasing)
+        nonZeroSignalCallbacks.store(0, ordering: .releasing)
+        failedRenderCallbacks.store(0, ordering: .releasing)
+        lastRenderErrorStatus.store(noErr, ordering: .releasing)
+        awaitingLiveSignal.store(requireLiveSignal, ordering: .releasing)
+    }
+
+    private func hasRecentStandbyRender(withinNanoseconds maxAge: UInt64) -> Bool {
+        let lastNs = lastStandbyRenderUptimeNs.load(ordering: .acquiring)
+        guard lastNs > 0 else { return false }
+        let nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        return nowNs >= lastNs && (nowNs - lastNs) <= maxAge
+    }
+
+    private func hasRecentStandbyNonZeroSignal(withinNanoseconds maxAge: UInt64) -> Bool {
+        let lastNs = lastStandbyNonZeroUptimeNs.load(ordering: .acquiring)
+        guard lastNs > 0 else { return false }
+        let nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        return nowNs >= lastNs && (nowNs - lastNs) <= maxAge
     }
 
     /// Stops the current recording. When `keepStandby` is true and audio capture was healthy,
     /// seamlessly hands off the running AUHAL into zero-write standby mode and returns `true`.
     @discardableResult
     func stopRecording(keepStandby: Bool = false) -> Bool {
-        guard isRecording || audioFile != nil else {
+        guard output.isOpen else {
             if isStandbyActive && !keepStandby {
                 stopStandby(teardown: false)
             }
             return isStandbyActive
         }
 
-        if keepStandby && isRecording && audioUnit != nil {
+        if keepStandby && isRecording && audioUnit != nil && isDeviceAvailable(currentDeviceID) {
             // Zero-gap atomic handoff from active capture to passive standby.
+            let nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            lastStandbyRenderUptimeNs.store(nowNs, ordering: .releasing)
+            if nonZeroSignalCallbacks.load(ordering: .acquiring) > 0 {
+                lastStandbyNonZeroUptimeNs.store(nowNs, ordering: .releasing)
+            } else {
+                lastStandbyNonZeroUptimeNs.store(0, ordering: .releasing)
+            }
+            awaitingLiveSignal.store(false, ordering: .releasing)
             isStandbyActive = true
             standbyActive.store(true, ordering: .releasing)
             isRecording = false
-            recordingActive.store(false, ordering: .releasing)
+            recordingActive.store(false, ordering: .sequentiallyConsistent)
 
             waitForCaptureCallbacksToFinish()
             drainAudioProcessingQueue()
             logDroppedInputBufferCounters(context: "stop-standby")
 
-            let shouldInvalidatePreparation = capturedTooLittleAudio()
-            closeOutputFile()
+            let shouldInvalidatePreparation = output.duration < 0.15
+            output.close()
             recordingURL = nil
             resetMeters()
 
@@ -318,17 +425,14 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
         let wasRecording = isRecording
         isRecording = false
-        recordingActive.store(false, ordering: .releasing)
         isStandbyActive = false
         standbyActive.store(false, ordering: .releasing)
+        awaitingLiveSignal.store(false, ordering: .releasing)
+        lastStandbyRenderUptimeNs.store(0, ordering: .releasing)
+        lastStandbyNonZeroUptimeNs.store(0, ordering: .releasing)
 
         if wasRecording, let unit = audioUnit {
-            let stopStatus = AudioOutputUnitStop(unit)
-            if stopStatus != noErr {
-                logger.warning("🎙️ AudioOutputUnitStop returned \(stopStatus, privacy: .public)")
-            }
-
-            waitForRenderCallbacksToFinish()
+            stopCapturing(unit)
 
             let resetStatus = AudioUnitReset(unit, kAudioUnitScope_Global, 0)
             if resetStatus != noErr {
@@ -339,8 +443,8 @@ final class CoreAudioRecorder: @unchecked Sendable {
         drainAudioProcessingQueue()
         logDroppedInputBufferCounters(context: "stop")
 
-        let shouldInvalidatePreparation = capturedTooLittleAudio()
-        closeOutputFile()
+        let shouldInvalidatePreparation = output.duration < 0.15
+        output.close()
         recordingURL = nil
 
         // Rebuild the input next time if too little audio was captured.
@@ -353,20 +457,6 @@ final class CoreAudioRecorder: @unchecked Sendable {
 
         resetMeters()
         return false
-    }
-
-    /// Check after writes finish, before closing the file.
-    private func capturedTooLittleAudio() -> Bool {
-        guard let audioFile, outputFormat.mSampleRate > 0 else { return false }
-
-        var frameCount: Int64 = 0
-        var size = UInt32(MemoryLayout<Int64>.size)
-        guard ExtAudioFileGetProperty(
-            audioFile, kExtAudioFileProperty_FileLengthFrames, &size, &frameCount
-        ) == noErr, frameCount >= 0 else { return false }
-
-        // Use audio duration, not file size.
-        return Double(frameCount) / outputFormat.mSampleRate < 0.15
     }
 
     /// Releases the prepared AUHAL and buffers. Use for app shutdown or hard recovery.
@@ -382,116 +472,29 @@ final class CoreAudioRecorder: @unchecked Sendable {
     var currentRecordingURL: URL? { recordingURL }
     var currentDevice: AudioDeviceID { currentDeviceID }
 
-    /// Switches to a new input device mid-recording without stopping the file write
-    func switchDevice(to newDeviceID: AudioDeviceID, selectedInputChannels: [UInt32]? = nil) throws {
-        guard isRecording, let unit = audioUnit else {
-            throw CoreAudioRecorderError.audioUnitNotInitialized
-        }
-
-        // Don't switch if it's the same device
-        guard newDeviceID != currentDeviceID else { return }
-
-        let oldDeviceID = currentDeviceID
-        logger.notice(
-            "🎙️ Switching recording device from \(oldDeviceID, privacy: .public) to \(newDeviceID, privacy: .public)")
-
-        // Step 1: Stop the AudioUnit (but keep file open)
-        recordingActive.store(false, ordering: .releasing)
-        var status = AudioOutputUnitStop(unit)
-        if status != noErr {
-            logger.warning("🎙️ Warning: AudioOutputUnitStop returned \(status, privacy: .public)")
-        }
-
-        waitForRenderCallbacksToFinish()
-        drainAudioProcessingQueue()
-        logDroppedInputBufferCounters(context: "device-switch")
-
-        // Step 2: Uninitialize to allow reconfiguration
-        status = AudioUnitUninitialize(unit)
-        if status != noErr {
-            logger.warning("🎙️ Warning: AudioUnitUninitialize returned \(status, privacy: .public)")
-        }
-        isAudioUnitInitialized = false
-
-        // Step 3: Set the new device
-        var device = newDeviceID
-        status = AudioUnitSetProperty(
-            unit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &device,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
-
-        if status != noErr {
-            // Try to recover by restarting with old device
-            logger.error("Failed to set new device: \(status, privacy: .public). Attempting recovery...")
-            var recoveryDevice = oldDeviceID
-            AudioUnitSetProperty(
-                unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &recoveryDevice,
-                UInt32(MemoryLayout<AudioDeviceID>.size))
-            let initializeStatus = AudioUnitInitialize(unit)
-            isAudioUnitInitialized = initializeStatus == noErr
-            if initializeStatus == noErr {
-                let startStatus = AudioOutputUnitStart(unit)
-                if startStatus == noErr {
-                    recordingActive.store(true, ordering: .releasing)
-                }
+    /// Detach and drain the old input while keeping the same WAV and streaming consumer.
+    /// A nil input suspends capture until a usable route appears, including one with the same device ID.
+    func switchDevice(to newDeviceID: AudioDeviceID?, expectedUID: String? = nil,
+                      selectedInputChannels: [UInt32]? = nil) throws {
+        guard output.isOpen else { throw CoreAudioRecorderError.audioUnitNotInitialized }
+        isRecording = false
+        teardownPreparedAudioUnit()
+        currentDeviceID = 0
+        resetMeters()
+        guard let newDeviceID else { return }
+        do {
+            if let expectedUID,
+               getDeviceStringProperty(deviceID: newDeviceID, selector: kAudioDevicePropertyDeviceUID) != expectedUID {
+                throw CoreAudioRecorderError.deviceNotAvailable
             }
-            throw CoreAudioRecorderError.failedToSetDevice(status: status)
+            try prepareInput(deviceID: newDeviceID, selectedInputChannels: selectedInputChannels)
+            awaitingLiveSignal.store(false, ordering: .releasing)
+            try startAudioUnit()
+        } catch {
+            teardownPreparedAudioUnit()
+            currentDeviceID = 0
+            throw error
         }
-
-        // Step 4: Get new device format
-        var formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        var newDeviceFormat = AudioStreamBasicDescription()
-        status = AudioUnitGetProperty(
-            unit,
-            kAudioUnitProperty_StreamFormat,
-            kAudioUnitScope_Input,
-            1,
-            &newDeviceFormat,
-            &formatSize
-        )
-
-        if status != noErr {
-            throw CoreAudioRecorderError.failedToGetDeviceFormat(status: status)
-        }
-
-        // Step 5: Configure the callback and apply this device's input selection.
-        let newCaptureChannelCount = try configureCaptureFormat(
-            deviceID: newDeviceID,
-            deviceFormat: newDeviceFormat,
-            selectedInputChannels: selectedInputChannels
-        )
-
-        // Step 6: Reallocate buffers if needed
-        allocateAudioBuffers(
-            maxFrames: renderFrameCapacity(for: newDeviceID),
-            channelCount: newCaptureChannelCount,
-            inputSampleRate: newDeviceFormat.mSampleRate,
-            resetQueuedAudio: true
-        )
-
-        // Update stored format
-        deviceFormat = newDeviceFormat
-        captureChannelCount = newCaptureChannelCount
-        currentDeviceID = newDeviceID
-
-        // Step 7: Reinitialize and restart
-        status = AudioUnitInitialize(unit)
-        if status != noErr {
-            throw CoreAudioRecorderError.failedToInitialize(status: status)
-        }
-        isAudioUnitInitialized = true
-
-        status = AudioOutputUnitStart(unit)
-        if status != noErr {
-            throw CoreAudioRecorderError.failedToStart(status: status)
-        }
-        recordingActive.store(true, ordering: .releasing)
-
-        logger.notice("🎙️ Successfully switched to device \(newDeviceID, privacy: .public)")
     }
 
     // MARK: - AudioUnit Setup
@@ -594,19 +597,9 @@ final class CoreAudioRecorder: @unchecked Sendable {
             throw CoreAudioRecorderError.failedToGetDeviceFormat(status: status)
         }
 
-        // Configure output format: 16kHz, mono, PCM Int16
-        outputFormat = AudioStreamBasicDescription(
-            mSampleRate: 16000.0,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 2,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 2,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 16,
-            mReserved: 0
-        )
-
+        guard deviceFormat.mSampleRate.isFinite, deviceFormat.mSampleRate > 0 else {
+            throw CoreAudioRecorderError.failedToGetDeviceFormat(status: kAudio_ParamError)
+        }
         captureChannelCount = try configureCaptureFormat(
             deviceID: currentDeviceID,
             deviceFormat: deviceFormat,
@@ -617,28 +610,24 @@ final class CoreAudioRecorder: @unchecked Sendable {
         let devSampleRate = deviceFormat.mSampleRate
         let devChannels = deviceFormat.mChannelsPerFrame
         let devBits = deviceFormat.mBitsPerChannel
-        let outSampleRate = outputFormat.mSampleRate
-        let outChannels = outputFormat.mChannelsPerFrame
-        let outBits = outputFormat.mBitsPerChannel
+        let outSampleRate = RecordingPCMOutput.sampleRate
         logger.notice(
             "🎙️ Device format: sampleRate=\(devSampleRate, privacy: .public), channels=\(devChannels, privacy: .public), bitsPerChannel=\(devBits, privacy: .public)"
         )
         logger.notice(
-            "🎙️ Output format: sampleRate=\(outSampleRate, privacy: .public), channels=\(outChannels, privacy: .public), bitsPerChannel=\(outBits, privacy: .public)"
+            "🎙️ Output format: sampleRate=\(outSampleRate, privacy: .public), channels=1, bitsPerChannel=16"
         )
         if devSampleRate != outSampleRate {
             logger.notice(
                 "🎙️ Converting: \(Int(devSampleRate), privacy: .public)Hz → \(Int(outSampleRate), privacy: .public)Hz")
         }
 
-        freeBuffers()
-
         allocateAudioBuffers(
             maxFrames: renderFrameCapacity(for: currentDeviceID),
             channelCount: captureChannelCount,
-            inputSampleRate: deviceFormat.mSampleRate,
-            resetQueuedAudio: true
+            inputSampleRate: deviceFormat.mSampleRate
         )
+        preparedSampleRateBits.store(deviceFormat.mSampleRate.bitPattern, ordering: .releasing)
     }
 
     private func configureCaptureFormat(
@@ -707,11 +696,10 @@ final class CoreAudioRecorder: @unchecked Sendable {
         return channelCount
     }
 
-    private func allocateAudioBuffers(
+    func allocateAudioBuffers(
         maxFrames: UInt32,
         channelCount: UInt32,
-        inputSampleRate: Double,
-        resetQueuedAudio: Bool
+        inputSampleRate: Double
     ) {
         let bufferSamples = maxFrames * channelCount
 
@@ -729,16 +717,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
             inputBufferCapacitySamples = bufferSamples
         }
 
-        let maxOutputFrames = UInt32(ceil(Double(maxFrames) * (outputFormat.mSampleRate / inputSampleRate))) + 1
-        if maxOutputFrames > conversionBufferSize {
-            conversionBuffer?.deallocate()
-            conversionBuffer = UnsafeMutablePointer<Int16>.allocate(capacity: Int(maxOutputFrames))
-            conversionBufferSize = maxOutputFrames
-        }
-
-        if resetQueuedAudio {
-            resetAudioProcessingState()
-        }
+        output.configureInput(maxFrames: maxFrames, sampleRate: inputSampleRate)
     }
 
     private func setupInputCallback() throws {
@@ -763,39 +742,6 @@ final class CoreAudioRecorder: @unchecked Sendable {
         if status != noErr {
             logger.error("Failed to set input callback: \(status, privacy: .public)")
             throw CoreAudioRecorderError.failedToSetCallback(status: status)
-        }
-    }
-
-    private func createOutputFile(at url: URL) throws {
-        // Create ExtAudioFile for writing (eraseFile flag handles overwrite without a redundant stat/unlink).
-        var fileRef: ExtAudioFileRef?
-        var status = ExtAudioFileCreateWithURL(
-            url as CFURL,
-            kAudioFileWAVEType,
-            &outputFormat,
-            nil,
-            AudioFileFlags.eraseFile.rawValue,
-            &fileRef
-        )
-
-        if status != noErr {
-            logger.error("Failed to create audio file at \(url.path, privacy: .public): \(status, privacy: .public)")
-            throw CoreAudioRecorderError.failedToCreateFile(status: status)
-        }
-
-        audioFile = fileRef
-
-        // Set client format (what we'll write)
-        status = ExtAudioFileSetProperty(
-            fileRef!,
-            kExtAudioFileProperty_ClientDataFormat,
-            UInt32(MemoryLayout<AudioStreamBasicDescription>.size),
-            &outputFormat
-        )
-
-        if status != noErr {
-            logger.error("Failed to set file format: \(status, privacy: .public)")
-            throw CoreAudioRecorderError.failedToSetFileFormat(status: status)
         }
     }
 
@@ -824,7 +770,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
         let status = AudioOutputUnitStart(audioUnit)
         if status != noErr {
             isRecording = false
-            recordingActive.store(false, ordering: .releasing)
+            recordingActive.store(false, ordering: .sequentiallyConsistent)
             logger.error("Failed to start AudioUnit: \(status, privacy: .public)")
             throw CoreAudioRecorderError.failedToStart(status: status)
         }
@@ -885,20 +831,23 @@ final class CoreAudioRecorder: @unchecked Sendable {
         }
     }
 
-    private func closeOutputFile() {
-        if let file = audioFile {
-            ExtAudioFileDispose(file)
-            audioFile = nil
-        }
+    private func stopCapturing(_ unit: AudioUnit) {
+        // HAL may deliver a final render during Stop. Leave the capture gate open until it returns.
+        let status = AudioOutputUnitStop(unit)
+        recordingActive.store(false, ordering: .sequentiallyConsistent)
+        waitForRenderCallbacksToFinish()
+        if status != noErr { logger.warning("AudioOutputUnitStop returned \(status, privacy: .public)") }
     }
 
     private func teardownPreparedAudioUnit() {
-        recordingActive.store(false, ordering: .releasing)
         standbyActive.store(false, ordering: .releasing)
         isStandbyActive = false
+        awaitingLiveSignal.store(false, ordering: .releasing)
+        preparedSampleRateBits.store(0, ordering: .releasing)
+        lastStandbyRenderUptimeNs.store(0, ordering: .releasing)
+        lastStandbyNonZeroUptimeNs.store(0, ordering: .releasing)
         if let unit = audioUnit {
-            AudioOutputUnitStop(unit)
-            waitForRenderCallbacksToFinish()
+            stopCapturing(unit)
             if isAudioUnitInitialized {
                 AudioUnitUninitialize(unit)
             }
@@ -912,14 +861,6 @@ final class CoreAudioRecorder: @unchecked Sendable {
     }
 
     private func freeBuffers() {
-        drainAudioProcessingQueue()
-
-        if let buffer = conversionBuffer {
-            buffer.deallocate()
-            conversionBuffer = nil
-            conversionBufferSize = 0
-        }
-
         if let buffer = renderBuffer {
             buffer.deallocate()
             renderBuffer = nil
@@ -973,20 +914,14 @@ final class CoreAudioRecorder: @unchecked Sendable {
             return noErr
         }
 
-        let isCapturing = recordingActive.load(ordering: .acquiring)
-        let isStandby = !isCapturing && standbyActive.load(ordering: .acquiring)
-        guard isCapturing || isStandby else {
-            return noErr
-        }
-
-        if isCapturing {
-            captureCallbacksInFlight.wrappingIncrement(ordering: .acquiringAndReleasing)
-        }
+        // Enroll before observing the gate. A hot stop must wait for callbacks that saw it open.
+        captureCallbacksInFlight.wrappingIncrement(ordering: .sequentiallyConsistent)
+        let isCapturing = recordingActive.load(ordering: .sequentiallyConsistent)
+        if !isCapturing { captureCallbacksInFlight.wrappingDecrement(ordering: .sequentiallyConsistent) }
         defer {
-            if isCapturing {
-                captureCallbacksInFlight.wrappingDecrement(ordering: .acquiringAndReleasing)
-            }
+            if isCapturing { captureCallbacksInFlight.wrappingDecrement(ordering: .sequentiallyConsistent) }
         }
+        guard isCapturing || standbyActive.load(ordering: .acquiring) else { return noErr }
 
         let channelCount = captureChannelCount
         let inputSampleRate = deviceFormat.mSampleRate
@@ -1025,17 +960,24 @@ final class CoreAudioRecorder: @unchecked Sendable {
         )
 
         if status != noErr {
+            if isCapturing {
+                lastRenderErrorStatus.store(status, ordering: .releasing)
+                failedRenderCallbacks.wrappingIncrement(ordering: .relaxed)
+            }
             return status
         }
 
-        guard isCapturing else {
+        if !isCapturing {
+            // Passive standby: record liveness heartbeat so hot-start can verify SCO hasn't silently stalled.
+            let nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            lastStandbyRenderUptimeNs.store(nowNs, ordering: .releasing)
+            if bufferHasLiveSignal(&bufferList, frameCount: inNumberFrames) {
+                lastStandbyNonZeroUptimeNs.store(nowNs, ordering: .releasing)
+            }
             return noErr
         }
 
-        // Calculate audio meters from input buffer
-        calculateMeters(from: &bufferList, frameCount: inNumberFrames)
-
-        enqueueInputBuffer(
+        processCapturedRenderBuffer(
             &bufferList,
             frameCount: inNumberFrames,
             inputSampleRate: inputSampleRate
@@ -1044,21 +986,76 @@ final class CoreAudioRecorder: @unchecked Sendable {
         return noErr
     }
 
-    private func calculateMeters(from bufferList: inout AudioBufferList, frameCount: UInt32) {
-        guard let data = bufferList.mBuffers.mData else { return }
-        guard frameCount > 0 else { return }
+    func processCapturedRenderBuffer(
+        _ bufferList: inout AudioBufferList,
+        frameCount: UInt32,
+        inputSampleRate: Double
+    ) {
+        capturedCallbacks.wrappingIncrement(ordering: .releasing)
+
+        let metrics = measureBuffer(&bufferList, frameCount: frameCount)
+        let hasLiveSignal = metrics.peak > Self.liveSignalPeakThreshold
+
+        if hasLiveSignal {
+            nonZeroSignalCallbacks.wrappingIncrement(ordering: .releasing)
+            if awaitingLiveSignal.load(ordering: .acquiring) {
+                awaitingLiveSignal.store(false, ordering: .releasing)
+            }
+        } else if awaitingLiveSignal.load(ordering: .acquiring) {
+            // Pre-SCO Bluetooth warmup buffers are pure digital silence:
+            // suppress WAV/streaming output and keep meters flat until real audio arrives
+            // (or the bounded silence ceiling releases the gate).
+            return
+        }
+
+        averagePowerBits.store(metrics.avgDb.bitPattern, ordering: .relaxed)
+        peakPowerBits.store(metrics.peakDb.bitPattern, ordering: .relaxed)
+
+        enqueueInputBuffer(
+            &bufferList,
+            frameCount: frameCount,
+            inputSampleRate: inputSampleRate
+        )
+    }
+
+    private func bufferHasLiveSignal(_ bufferList: inout AudioBufferList, frameCount: UInt32) -> Bool {
+        guard let data = bufferList.mBuffers.mData, frameCount > 0 else { return false }
+        let totalSamples = Int(frameCount) * Int(bufferList.mBuffers.mNumberChannels)
+        guard totalSamples > 0 else { return false }
+
+        let samples = data.assumingMemoryBound(to: Float32.self)
+        for i in 0..<totalSamples {
+            let raw = samples[i]
+            if raw.isFinite && abs(raw) > Self.liveSignalPeakThreshold {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func measureBuffer(
+        _ bufferList: inout AudioBufferList,
+        frameCount: UInt32
+    ) -> (avgDb: Float, peakDb: Float, peak: Float) {
+        guard let data = bufferList.mBuffers.mData, frameCount > 0 else {
+            return (-160.0, -160.0, 0.0)
+        }
 
         let samples = data.assumingMemoryBound(to: Float32.self)
         let channelCount = Int(bufferList.mBuffers.mNumberChannels)
         let totalSamples = Int(frameCount) * channelCount
 
-        guard totalSamples > 0 else { return }
+        guard totalSamples > 0 else {
+            return (-160.0, -160.0, 0.0)
+        }
 
         var sum: Float = 0.0
         var peak: Float = 0.0
 
         for i in 0..<totalSamples {
-            let sample = abs(samples[i])
+            let raw = samples[i]
+            guard raw.isFinite else { continue }
+            let sample = abs(raw)
             sum += sample * sample
             if sample > peak {
                 peak = sample
@@ -1068,12 +1065,10 @@ final class CoreAudioRecorder: @unchecked Sendable {
         let rms = sqrt(sum / Float(totalSamples))
         let avgDb = 20.0 * log10(max(rms, 0.000001))
         let peakDb = 20.0 * log10(max(peak, 0.000001))
-
-        averagePowerBits.store(avgDb.bitPattern, ordering: .relaxed)
-        peakPowerBits.store(peakDb.bitPattern, ordering: .relaxed)
+        return (avgDb, peakDb, peak)
     }
 
-    private func enqueueInputBuffer(
+    func enqueueInputBuffer(
         _ inputBuffer: inout AudioBufferList,
         frameCount: UInt32,
         inputSampleRate: Double
@@ -1139,11 +1134,12 @@ final class CoreAudioRecorder: @unchecked Sendable {
             }
 
             let slot = inputBufferSlots[Int(readIndex % UInt64(inputBufferSlots.count))]
-            convertAndWriteToFile(
+            output.append(
                 inputSamples: slot.samples,
                 frameCount: slot.frameCount,
                 inputChannels: slot.channelCount,
-                inputSampleRate: slot.sampleRate
+                inputSampleRate: slot.sampleRate,
+                onChunk: onAudioChunk
             )
             inputReadIndex.store(readIndex + 1, ordering: .releasing)
             processedBuffers += 1
@@ -1173,7 +1169,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
     }
 
     private func waitForCaptureCallbacksToFinish() {
-        while captureCallbacksInFlight.load(ordering: .acquiring) > 0 {
+        while captureCallbacksInFlight.load(ordering: .sequentiallyConsistent) > 0 {
             usleep(200)
         }
     }
@@ -1193,93 +1189,6 @@ final class CoreAudioRecorder: @unchecked Sendable {
         inputWriteIndex.store(0, ordering: .relaxed)
         inputReadIndex.store(0, ordering: .relaxed)
         audioProcessingScheduled.store(false, ordering: .relaxed)
-        writtenOutputFrames.store(0, ordering: .releasing)
-    }
-
-    private func convertAndWriteToFile(
-        inputSamples: UnsafeMutablePointer<Float32>,
-        frameCount: UInt32,
-        inputChannels: UInt32,
-        inputSampleRate: Double
-    ) {
-        guard let file = audioFile else { return }
-
-        let outputSampleRate = outputFormat.mSampleRate
-
-        // Calculate output frame count after sample rate conversion
-        let ratio = outputSampleRate / inputSampleRate
-        let outputFrameCount = UInt32(Double(frameCount) * ratio)
-
-        guard outputFrameCount > 0,
-            let outputBuffer = conversionBuffer,
-            outputFrameCount <= conversionBufferSize
-        else { return }
-
-        // Convert Float32 multi-channel → Int16 mono (with sample rate conversion if needed)
-        if inputSampleRate == outputSampleRate {
-            // Direct conversion, just format change and channel mixing
-            for i in 0..<Int(frameCount) {
-                var sample: Float32 = 0
-                // Mix all channels to mono
-                for ch in 0..<Int(inputChannels) {
-                    sample += inputSamples[i * Int(inputChannels) + ch]
-                }
-                sample /= Float32(inputChannels)
-
-                // Convert to Int16 with clipping
-                let scaled = sample * 32767.0
-                let clipped = max(-32768.0, min(32767.0, scaled))
-                outputBuffer[i] = Int16(clipped)
-            }
-        } else {
-            // Sample rate conversion needed - use linear interpolation
-            for i in 0..<Int(outputFrameCount) {
-                let inputIndex = Double(i) / ratio
-                let inputIndexInt = Int(inputIndex)
-                let frac = Float32(inputIndex - Double(inputIndexInt))
-
-                var sample: Float32 = 0
-                let idx1 = min(inputIndexInt, Int(frameCount) - 1)
-                let idx2 = min(inputIndexInt + 1, Int(frameCount) - 1)
-
-                // Mix channels and interpolate
-                for ch in 0..<Int(inputChannels) {
-                    let s1 = inputSamples[idx1 * Int(inputChannels) + ch]
-                    let s2 = inputSamples[idx2 * Int(inputChannels) + ch]
-                    sample += s1 + frac * (s2 - s1)
-                }
-                sample /= Float32(inputChannels)
-
-                // Convert to Int16
-                let scaled = sample * 32767.0
-                let clipped = max(-32768.0, min(32767.0, scaled))
-                outputBuffer[i] = Int16(clipped)
-            }
-        }
-
-        // Write to file
-        var outputBufferList = AudioBufferList(
-            mNumberBuffers: 1,
-            mBuffers: AudioBuffer(
-                mNumberChannels: 1,
-                mDataByteSize: outputFrameCount * 2,
-                mData: outputBuffer
-            )
-        )
-
-        let writeStatus = ExtAudioFileWrite(file, outputFrameCount, &outputBufferList)
-        if writeStatus != noErr {
-            logger.error("🎙️ ExtAudioFileWrite failed with status: \(writeStatus, privacy: .public)")
-        } else {
-            writtenOutputFrames.wrappingIncrement(by: UInt64(outputFrameCount), ordering: .releasing)
-        }
-
-        // Send the same PCM data to the streaming callback if set.
-        if let audioChunk = onAudioChunk {
-            let byteCount = Int(outputFrameCount) * MemoryLayout<Int16>.size
-            let data = Data(bytes: outputBuffer, count: byteCount)
-            audioChunk(data)
-        }
     }
 
     private func renderFrameCapacity(for deviceID: AudioDeviceID) -> UInt32 {
@@ -1326,8 +1235,8 @@ final class CoreAudioRecorder: @unchecked Sendable {
             mElement: kAudioObjectPropertyElementMain
         )
 
-        var propertySize = UInt32(MemoryLayout<CFString>.size)
-        var property = "" as CFString
+        var property: Unmanaged<CFString>?
+        var propertySize = UInt32(MemoryLayout.size(ofValue: property))
 
         let status = AudioObjectGetPropertyData(
             deviceID,
@@ -1339,7 +1248,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
         )
 
         if status == noErr {
-            return property as String
+            return property?.takeRetainedValue() as String?
         }
         return nil
     }
@@ -1484,17 +1393,21 @@ enum CoreAudioRecorderError: LocalizedError {
     case failedToSetFileFormat(status: OSStatus)
     case failedToInitialize(status: OSStatus)
     case failedToStart(status: OSStatus)
+    case captureStartTimedOut
+    case captureFormatChangedDuringStart
+    case renderFailedDuringStart(status: OSStatus)
 
     var status: OSStatus? {
         switch self {
-        case .audioUnitNotFound, .audioUnitNotInitialized, .deviceNotAvailable:
+        case .audioUnitNotFound, .audioUnitNotInitialized, .deviceNotAvailable,
+            .captureStartTimedOut, .captureFormatChangedDuringStart:
             return nil
         case .failedToCreateAudioUnit(let status), .failedToEnableInput(let status),
             .failedToDisableOutput(let status), .failedToSetDevice(let status),
             .failedToGetDeviceFormat(let status), .failedToSetFormat(let status),
             .failedToSetCallback(let status), .failedToCreateFile(let status),
             .failedToSetFileFormat(let status), .failedToInitialize(let status),
-            .failedToStart(let status):
+            .failedToStart(let status), .renderFailedDuringStart(let status):
             return status
         }
     }
@@ -1507,6 +1420,12 @@ enum CoreAudioRecorderError: LocalizedError {
             return String(localized: "AudioUnit not initialized")
         case .deviceNotAvailable:
             return String(localized: "Audio device is no longer available")
+        case .captureStartTimedOut:
+            return String(localized: "Microphone did not deliver audio frames in time")
+        case .captureFormatChangedDuringStart:
+            return String(localized: "Microphone stream format changed during startup")
+        case .renderFailedDuringStart(let status):
+            return String(format: String(localized: "AudioUnit render failed during startup: %lld"), Int64(status))
         case .failedToCreateAudioUnit(let status):
             return String(format: String(localized: "Failed to create AudioUnit: %lld"), Int64(status))
         case .failedToEnableInput(let status):

@@ -1,14 +1,28 @@
+import Accelerate
 import AVFoundation
 import Foundation
 import os
 
-class AudioProcessor {
+final class AudioProcessor {
+    private let blockFrames: AVAudioFrameCount = 16_384
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "AudioProcessor")
 
     struct AudioFormat {
         static let targetSampleRate: Double = 16000.0
         static let targetChannels: UInt32 = 1
         static let targetBitDepth: UInt32 = 16
+
+        static func wavSettings(for format: AVAudioFormat, frames: AVAudioFramePosition) -> [String: Any] {
+            var settings = format.settings
+            // Core Audio reserves space before the PCM data. RIFF has 32-bit chunk lengths.
+            let bytesPerFrame = Int64(format.streamDescription.pointee.mBytesPerFrame)
+            if bytesPerFrame > 0 && frames > (Int64(UInt32.max) - 65_536) / bytesPerFrame {
+                settings[AVAudioFileTypeKey] = kAudioFileRF64Type
+            } else {
+                settings[AVAudioFileTypeKey] = kAudioFileWAVEType
+            }
+            return settings
+        }
     }
 
     enum AudioProcessingError: LocalizedError {
@@ -34,103 +48,113 @@ class AudioProcessor {
         }
     }
 
-    func processAudioToSamples(_ url: URL) async throws -> [Float] {
-        do {
-            return try readUsingAudioFile(url)
-        } catch {
-            // AVAudioFile can choke on some container/codec combinations that
-            // the media stack can otherwise play (e.g. avfaudio error -50 on
-            // certain mp4/m4a meeting recordings, issue #799). AVAssetReader
-            // is a more resilient fallback for media containers and delivers
-            // target LPCM directly, avoiding manual seeking and conversion.
-            logger.warning(
-                "AVAudioFile pipeline failed for \(url.lastPathComponent, privacy: .public): \(error, privacy: .public). Falling back to AVAssetReader."
-            )
-            return try await readUsingAssetReader(url)
-        }
-    }
-
-    private func readUsingAudioFile(_ url: URL) throws -> [Float] {
-        guard let audioFile = try? AVAudioFile(forReading: url) else {
-            throw AudioProcessingError.invalidAudioFile
-        }
-
-        let format = audioFile.processingFormat
-        let sampleRate = format.sampleRate
-        let channels = format.channelCount
-        let totalFrames = audioFile.length
-
-        let outputFormat = AVAudioFormat(
-            commonFormat: .pcmFormatFloat32,
-            sampleRate: AudioFormat.targetSampleRate,
-            channels: AudioFormat.targetChannels,
-            interleaved: false
-        )
-
-        guard let outputFormat = outputFormat else {
+    func prepareWAV(from source: URL, to destination: URL) async throws -> TimeInterval {
+        try Task.checkCancellation()
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: AudioFormat.targetSampleRate,
+                                         channels: AudioFormat.targetChannels, interleaved: false),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: blockFrames) else {
             throw AudioProcessingError.unsupportedFormat
         }
 
-        let chunkSize: AVAudioFrameCount = 50_000_000
-        var allSamples: [Float] = []
-        var currentFrame: AVAudioFramePosition = 0
-
-        while currentFrame < totalFrames {
-            let remainingFrames = totalFrames - currentFrame
-            let framesToRead = min(chunkSize, AVAudioFrameCount(remainingFrames))
-
-            guard let inputBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: framesToRead) else {
-                throw AudioProcessingError.conversionFailed
-            }
-
-            audioFile.framePosition = currentFrame
-            try audioFile.read(into: inputBuffer, frameCount: framesToRead)
-
-            if sampleRate == AudioFormat.targetSampleRate && channels == AudioFormat.targetChannels {
-                let chunkSamples = convertToWhisperFormat(inputBuffer)
-                allSamples.append(contentsOf: chunkSamples)
+        // Measure one gain for the entire recording. Both passes reuse the same fixed-size buffer.
+        var peak: Float = 0
+        var frameCount: Int64 = 0
+        let measure: (UnsafeBufferPointer<Float>) throws -> Void = { samples in
+            let magnitude = vDSP.maximumMagnitude(samples)
+            if magnitude.isFinite {
+                peak = max(peak, magnitude)
             } else {
-                guard let converter = AVAudioConverter(from: format, to: outputFormat) else {
-                    throw AudioProcessingError.conversionFailed
-                }
-
-                let ratio = AudioFormat.targetSampleRate / sampleRate
-                let outputFrameCount = AVAudioFrameCount(Double(inputBuffer.frameLength) * ratio)
-
-                guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: outputFrameCount)
-                else {
-                    throw AudioProcessingError.conversionFailed
-                }
-
-                var error: NSError?
-                let status = converter.convert(
-                    to: outputBuffer,
-                    error: &error,
-                    withInputFrom: { inNumPackets, outStatus in
-                        outStatus.pointee = .haveData
-                        return inputBuffer
-                    }
-                )
-
-                if error != nil {
-                    throw AudioProcessingError.conversionFailed
-                }
-
-                if status == .error {
-                    throw AudioProcessingError.conversionFailed
-                }
-
-                let chunkSamples = convertToWhisperFormat(outputBuffer)
-                allSamples.append(contentsOf: chunkSamples)
+                for sample in samples where sample.isFinite { peak = max(peak, abs(sample)) }
             }
-
-            currentFrame += AVAudioFramePosition(framesToRead)
+            frameCount += Int64(samples.count)
         }
+        let useAssetReader: Bool
+        do {
+            try readUsingAudioFile(source, buffer: buffer, consume: measure)
+            guard frameCount > 0 else { throw AudioProcessingError.sampleExtractionFailed }
+            useAssetReader = false
+        } catch {
+            try Task.checkCancellation()
+            logger.debug("Retrying audio import with AVAssetReader: \(error, privacy: .public)")
+            frameCount = 0
+            peak = 0
+            try await readUsingAssetReader(source, buffer: buffer, consume: measure)
+            useAssetReader = true
+        }
+        guard frameCount > 0 else { throw AudioProcessingError.sampleExtractionFailed }
+        try Task.checkCancellation()
 
-        return allSamples
+        guard let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: AudioFormat.targetSampleRate,
+                                      channels: AudioFormat.targetChannels, interleaved: true),
+              let output = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: blockFrames),
+              let channel = output.int16ChannelData?[0] else { throw AudioProcessingError.unsupportedFormat }
+        let files = FileManager.default
+        let temporary = destination.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).wav")
+        defer { try? files.removeItem(at: temporary) }
+        do {
+            let file = try AVAudioFile(forWriting: temporary, settings: AudioFormat.wavSettings(for: pcm, frames: frameCount),
+                                       commonFormat: .pcmFormatInt16, interleaved: true)
+            defer { file.close() }
+            let divisor = peak > 0 ? peak : 1
+            var written: Int64 = 0
+            let write: (UnsafeBufferPointer<Float>) throws -> Void = { samples in
+                for i in samples.indices {
+                    let value = samples[i].isFinite ? max(-1, min(1, samples[i] / divisor)) : 0
+                    channel[i] = Int16(value * Float(Int16.max))
+                }
+                output.frameLength = AVAudioFrameCount(samples.count)
+                try file.write(from: output)
+                written += Int64(samples.count)
+            }
+            if useAssetReader {
+                try await readUsingAssetReader(source, buffer: buffer, consume: write)
+            } else {
+                try readUsingAudioFile(source, buffer: buffer, consume: write)
+            }
+            guard written == frameCount else { throw AudioProcessingError.conversionFailed }
+        }
+        try Task.checkCancellation()
+        if files.fileExists(atPath: destination.path) {
+            _ = try files.replaceItemAt(destination, withItemAt: temporary)
+        } else {
+            try files.moveItem(at: temporary, to: destination)
+        }
+        return Double(frameCount) / AudioFormat.targetSampleRate
     }
 
-    private func readUsingAssetReader(_ url: URL) async throws -> [Float] {
+    private func readUsingAudioFile(
+        _ url: URL, buffer: AVAudioPCMBuffer, consume: (UnsafeBufferPointer<Float>) throws -> Void
+    ) throws {
+        var input: ExtAudioFileRef?
+        guard ExtAudioFileOpenURL(url as CFURL, &input) == noErr, let input else {
+            throw AudioProcessingError.invalidAudioFile
+        }
+        defer { ExtAudioFileDispose(input) }
+
+        guard let channel = buffer.floatChannelData?[0] else { throw AudioProcessingError.unsupportedFormat }
+        var description = buffer.format.streamDescription.pointee
+        guard ExtAudioFileSetProperty(input, kExtAudioFileProperty_ClientDataFormat,
+                                      UInt32(MemoryLayout.size(ofValue: description)), &description) == noErr else {
+            throw AudioProcessingError.conversionFailed
+        }
+
+        // One converter maintains its resampling state through EOF, including the final partial block.
+        while true {
+            try Task.checkCancellation()
+            var frames = blockFrames
+            buffer.frameLength = frames
+            guard ExtAudioFileRead(input, &frames, buffer.mutableAudioBufferList) == noErr else {
+                throw AudioProcessingError.conversionFailed
+            }
+            if frames == 0 { break }
+            try consume(UnsafeBufferPointer(start: channel, count: Int(frames)))
+        }
+    }
+
+    private func readUsingAssetReader(
+        _ url: URL, buffer: AVAudioPCMBuffer, consume: (UnsafeBufferPointer<Float>) throws -> Void
+    ) async throws {
+        guard let channel = buffer.floatChannelData?[0] else { throw AudioProcessingError.unsupportedFormat }
         let asset = AVURLAsset(url: url)
         // Match the legacy behavior of processing one stream by using the
         // primary audio track rather than attempting to mix multiple tracks.
@@ -160,52 +184,37 @@ class AudioProcessor {
             throw reader.error ?? AudioProcessingError.sampleExtractionFailed
         }
 
-        var samples: [Float] = []
-        do {
-            while let sampleBuffer = output.copyNextSampleBuffer() {
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        while true {
+            let hasPacket = try autoreleasepool { () throws -> Bool in
                 try Task.checkCancellation()
+                guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
+                guard CMSampleBufferGetNumSamples(sampleBuffer) > 0 else { return true }
                 try validateAssetReaderOutputFormat(sampleBuffer)
-
-                guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-                let byteCount = CMBlockBufferGetDataLength(blockBuffer)
-                guard byteCount >= MemoryLayout<Float>.size else { continue }
-
-                var chunk = [Float](repeating: 0, count: byteCount / MemoryLayout<Float>.size)
-                let status = chunk.withUnsafeMutableBytes { destination in
-                    CMBlockBufferCopyDataBytes(
-                        blockBuffer,
-                        atOffset: 0,
-                        dataLength: destination.count,
-                        destination: destination.baseAddress!
-                    )
-                }
-                guard status == kCMBlockBufferNoErr else {
+                guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else {
                     throw AudioProcessingError.sampleExtractionFailed
                 }
-                samples.append(contentsOf: chunk)
+                let bytes = CMBlockBufferGetDataLength(block)
+                let stride = MemoryLayout<Float>.stride
+                guard bytes % stride == 0 else { throw AudioProcessingError.sampleExtractionFailed }
+                var offset = 0
+                while offset < bytes {
+                    try Task.checkCancellation()
+                    let count = min(Int(buffer.frameCapacity) * stride, bytes - offset)
+                    guard CMBlockBufferCopyDataBytes(block, atOffset: offset, dataLength: count,
+                                                     destination: channel) == kCMBlockBufferNoErr else {
+                        throw AudioProcessingError.sampleExtractionFailed
+                    }
+                    try consume(UnsafeBufferPointer(start: channel, count: count / stride))
+                    offset += count
+                }
+                return true
             }
-        } catch {
-            reader.cancelReading()
-            throw error
+            if !hasPacket { break }
         }
-
-        if reader.status == .failed {
+        guard reader.status == .completed else {
             throw reader.error ?? AudioProcessingError.sampleExtractionFailed
         }
-        if reader.status == .cancelled {
-            throw CancellationError()
-        }
-        guard !samples.isEmpty else {
-            throw AudioProcessingError.sampleExtractionFailed
-        }
-
-        // Keep the fallback output in the same normalized Float range expected
-        // by the WAV export path.
-        let maxSample = samples.map(abs).max() ?? 1
-        if maxSample > 0 {
-            samples = samples.map { $0 / maxSample }
-        }
-        return samples
     }
 
     private func validateAssetReaderOutputFormat(_ sampleBuffer: CMSampleBuffer) throws {
@@ -234,75 +243,5 @@ class AudioProcessor {
         else {
             throw AudioProcessingError.conversionFailed
         }
-    }
-
-    private func convertToWhisperFormat(_ buffer: AVAudioPCMBuffer) -> [Float] {
-        guard let channelData = buffer.floatChannelData else {
-            return []
-        }
-
-        let channelCount = Int(buffer.format.channelCount)
-        let frameLength = Int(buffer.frameLength)
-        var samples = Array(repeating: Float(0), count: frameLength)
-
-        if channelCount == 1 {
-            samples = Array(UnsafeBufferPointer(start: channelData[0], count: frameLength))
-        } else {
-            for frame in 0..<frameLength {
-                var sum: Float = 0
-                for channel in 0..<channelCount {
-                    sum += channelData[channel][frame]
-                }
-                samples[frame] = sum / Float(channelCount)
-            }
-        }
-
-        let maxSample = samples.map(abs).max() ?? 1
-        if maxSample > 0 {
-            samples = samples.map { $0 / maxSample }
-        }
-
-        return samples
-    }
-    func saveSamplesAsWav(samples: [Float], to url: URL) throws {
-        let outputFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: AudioFormat.targetSampleRate,
-            channels: AudioFormat.targetChannels,
-            interleaved: true
-        )
-
-        guard let outputFormat = outputFormat else {
-            throw AudioProcessingError.unsupportedFormat
-        }
-
-        let buffer = AVAudioPCMBuffer(
-            pcmFormat: outputFormat,
-            frameCapacity: AVAudioFrameCount(samples.count)
-        )
-
-        guard let buffer = buffer else {
-            throw AudioProcessingError.conversionFailed
-        }
-
-        // Convert float samples to int16
-        let int16Samples = samples.map { max(-1.0, min(1.0, $0)) * Float(Int16.max) }.map { Int16($0) }
-
-        // Copy samples to buffer
-        int16Samples.withUnsafeBufferPointer { int16Buffer in
-            let int16Pointer = int16Buffer.baseAddress!
-            buffer.int16ChannelData![0].update(from: int16Pointer, count: int16Samples.count)
-        }
-        buffer.frameLength = AVAudioFrameCount(samples.count)
-
-        // Create audio file
-        let audioFile = try AVAudioFile(
-            forWriting: url,
-            settings: outputFormat.settings,
-            commonFormat: .pcmFormatInt16,
-            interleaved: true
-        )
-
-        try audioFile.write(from: buffer)
     }
 }

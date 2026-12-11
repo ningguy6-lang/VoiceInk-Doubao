@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import OSLog
 import SwiftData
@@ -8,6 +9,8 @@ final class TranscriptionAutoCleanupService {
 
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "TranscriptionAutoCleanupService")
     private var modelContext: ModelContext?
+    // Debug and Release share Recordings. Either process may still be writing an unindexed WAV.
+    private let oldestRunningLaunch: Date
 
     private var recordingsDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -15,7 +18,11 @@ final class TranscriptionAutoCleanupService {
             .appendingPathComponent("Recordings")
     }
 
-    private init() {}
+    private init() {
+        oldestRunningLaunch = VoiceInkLauncher.runningCopies.reduce(NSRunningApplication.current.launchDate ?? .distantPast) {
+            min($0, $1.launchDate ?? .distantPast)
+        }
+    }
 
     func startMonitoring(modelContext: ModelContext) {
         self.modelContext = modelContext
@@ -70,20 +77,18 @@ final class TranscriptionAutoCleanupService {
             return
         }
 
-        if let urlString = transcription.audioFileURL,
-            let url = URL(string: urlString)
-        {
-            do {
-                try FileManager.default.removeItem(at: url)
-            } catch {
-                logger.error("Failed to delete audio file: \(error, privacy: .public)")
-            }
-        }
-
+        let audioURL = transcription.audioFileURL.flatMap(URL.init(string:))
         modelContext.delete(transcription)
 
         do {
             try modelContext.save()
+            if let audioURL {
+                do {
+                    try FileManager.default.removeItem(at: audioURL)
+                } catch {
+                    logger.error("Failed to delete audio file: \(error, privacy: .public)")
+                }
+            }
             NotificationCenter.default.post(name: .transcriptionDeleted, object: nil)
         } catch {
             logger.error("Failed to save after transcription deletion: \(error, privacy: .public)")
@@ -98,10 +103,10 @@ final class TranscriptionAutoCleanupService {
         let retentionMinutes = UserDefaults.standard.integer(forKey: CleanupSettingsKeys.transcriptionRetentionMinutes)
         let effectiveMinutes = max(retentionMinutes, 0)
 
-        let cutoffDate = Date().addingTimeInterval(TimeInterval(-effectiveMinutes * 60))
+        let cutoffDate = Date().addingTimeInterval(-TimeInterval(effectiveMinutes) * 60)
 
         do {
-            let deletedCount = try await worker.sweepOldTranscriptions(before: cutoffDate)
+            let deletedCount = try await worker.sweepOldTranscriptions(before: cutoffDate, protectingPendingSince: oldestRunningLaunch)
             if deletedCount > 0 {
                 logger.notice("Cleaned up \(deletedCount, privacy: .public) old transcription(s)")
                 NotificationCenter.default.post(name: .transcriptionDeleted, object: nil)
@@ -118,7 +123,7 @@ final class TranscriptionAutoCleanupService {
         }
 
         do {
-            let deletedCount = try await worker.cleanupOrphanAudioFiles(in: recordingsDirectory)
+            let deletedCount = try await worker.cleanupOrphanAudioFiles(in: recordingsDirectory, before: oldestRunningLaunch)
             if deletedCount > 0 {
                 logger.notice("Cleaned up \(deletedCount, privacy: .public) orphan audio file(s)")
             }
@@ -137,32 +142,32 @@ final class TranscriptionAutoCleanupService {
 }
 
 @ModelActor
-private actor TranscriptionCleanupWorker {
-    func sweepOldTranscriptions(before cutoffDate: Date) throws -> Int {
+actor TranscriptionCleanupWorker {
+    func sweepOldTranscriptions(before cutoffDate: Date, protectingPendingSince launch: Date) throws -> Int {
         let descriptor = FetchDescriptor<Transcription>(
             predicate: #Predicate<Transcription> { transcription in
-                transcription.timestamp < cutoffDate
+                transcription.timestamp < cutoffDate && (transcription.timestamp < launch
+                    || transcription.transcriptionStatus == nil || transcription.transcriptionStatus != "pending")
             }
         )
         let transcriptions = try modelContext.fetch(descriptor)
 
-        for transcription in transcriptions {
-            if let urlString = transcription.audioFileURL,
-                let url = URL(string: urlString),
-                FileManager.default.fileExists(atPath: url.path)
-            {
-                try? FileManager.default.removeItem(at: url)
-            }
-            modelContext.delete(transcription)
-        }
-
-        if !transcriptions.isEmpty {
-            try modelContext.save()
+        guard !transcriptions.isEmpty else { return 0 }
+        let audioURLs = transcriptions.compactMap { $0.audioFileURL.flatMap(URL.init(string:)) }
+        for transcription in transcriptions { modelContext.delete(transcription) }
+        try modelContext.save()
+        for url in audioURLs {
+            try? FileManager.default.removeItem(at: url)
         }
         return transcriptions.count
     }
 
-    func cleanupOrphanAudioFiles(in recordingsDirectory: URL) throws -> Int {
+    func cleanupOrphanAudioFiles(in recordingsDirectory: URL, before launch: Date) throws -> Int {
+        guard FileManager.default.fileExists(atPath: recordingsDirectory.path) else { return 0 }
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .attributeModificationDateKey]
+        let filesInDirectory = try FileManager.default.contentsOfDirectory(
+            at: recordingsDirectory, includingPropertiesForKeys: Array(keys)
+        )
         var descriptor = FetchDescriptor<Transcription>()
         descriptor.propertiesToFetch = [\.audioFileURL]
 
@@ -175,15 +180,13 @@ private actor TranscriptionCleanupWorker {
                 return url.lastPathComponent
             })
 
-        guard FileManager.default.fileExists(atPath: recordingsDirectory.path) else { return 0 }
-        let filesInDirectory = try FileManager.default.contentsOfDirectory(
-            at: recordingsDirectory,
-            includingPropertiesForKeys: nil
-        )
-
         var deletedCount = 0
         for fileURL in filesInDirectory where !referencedFiles.contains(fileURL.lastPathComponent) {
             do {
+                let values = try fileURL.resourceValues(forKeys: keys)
+                guard values.isRegularFile == true, SupportedMedia.isSupported(url: fileURL),
+                    let lastChange = values.attributeModificationDate,
+                    lastChange < launch else { continue }
                 try FileManager.default.removeItem(at: fileURL)
                 deletedCount += 1
             } catch {

@@ -5,11 +5,12 @@ import os
 /// Encapsulates a single recording-to-transcription lifecycle (streaming or file-based).
 @MainActor
 protocol TranscriptionSession: AnyObject {
-    /// Prepares the session. Returns an audio chunk callback for streaming, or nil for file-based.
+    /// Attach buffered audio before the recorder can hand this session to the stop pipeline.
     func prepare(
         configuration: TranscriptionRuntimeConfiguration,
-        vocabulary: RecordingVocabulary
-    ) async throws -> ((Data) -> Void)?
+        vocabulary: RecordingVocabulary,
+        audioGate: RealtimeAudioChunkGate
+    )
 
     /// Called after recording stops. Returns the final transcribed text.
     func transcribe(audioURL: URL, vocabulary: RecordingVocabulary) async throws -> String
@@ -33,11 +34,12 @@ final class FileTranscriptionSession: TranscriptionSession {
 
     func prepare(
         configuration: TranscriptionRuntimeConfiguration,
-        vocabulary: RecordingVocabulary
-    ) async throws -> ((Data) -> Void)? {
+        vocabulary: RecordingVocabulary,
+        audioGate: RealtimeAudioChunkGate
+    ) {
         self.model = configuration.model
         self.context = configuration.requestContext.withVocabulary(vocabulary).scoped(to: configuration.model)
-        return nil
+        _ = audioGate.reset()
     }
 
     func transcribe(audioURL: URL, vocabulary: RecordingVocabulary) async throws -> String {
@@ -77,8 +79,9 @@ final class StreamingTranscriptionSession: TranscriptionSession {
 
     func prepare(
         configuration: TranscriptionRuntimeConfiguration,
-        vocabulary: RecordingVocabulary
-    ) async throws -> ((Data) -> Void)? {
+        vocabulary: RecordingVocabulary,
+        audioGate: RealtimeAudioChunkGate
+    ) {
         let model = configuration.model
         let context = configuration.requestContext.withVocabulary(vocabulary).scoped(to: model)
 
@@ -90,11 +93,18 @@ final class StreamingTranscriptionSession: TranscriptionSession {
 
         // Start the provider in the background.
         let service = streamingService
-        let callback: (Data) -> Void = { [weak service] data in
+        let dropped = audioGate.activate { [weak service] data in
             service?.sendAudioChunk(data)
         }
 
         cancelStartup()
+        guard dropped == 0 else {
+            logger.warning("Startup audio gate dropped \(dropped, privacy: .public) chunks")
+            streamingFailed = true
+            startupError = StreamingTranscriptionError.incompleteAudio
+            service.cancel()
+            return
+        }
         let taskID = UUID()
         startupTaskID = taskID
         startupTask = Task { [weak self] in
@@ -127,8 +137,6 @@ final class StreamingTranscriptionSession: TranscriptionSession {
                 self.startupError = error
             }
         }
-
-        return callback
     }
 
     func transcribe(audioURL: URL, vocabulary: RecordingVocabulary) async throws -> String {
@@ -140,16 +148,14 @@ final class StreamingTranscriptionSession: TranscriptionSession {
         // with a batch endpoint can fall back if the connection is not ready.
         let isUnified = model.provider == .fluidAudio
             && FluidAudioModelManager.isParakeetUnifiedModel(named: model.name)
-        let requiresStreaming = CloudProviderRegistry.provider(for: model.provider)?.isStreamingOnly == true
-        let isDoubaoStreamingModel =
-            model.provider == .doubao && model.name == DoubaoProvider.seedASRStreamingModelName
-        if isUnified || requiresStreaming || isDoubaoStreamingModel || model.provider == .elevenLabs {
+        let hasNoBatchEndpoint = !TranscriptionRealtimeSupport.supportsFileTranscription(for: model)
+        if isUnified || hasNoBatchEndpoint || model.provider == .elevenLabs {
             // ElevenLabs must finish startup before its error can decide whether batch
             // fallback is allowed. The other paths require streaming to produce a result.
             await startupTask?.value
         }
         try checkCancellation()
-        if isDoubaoStreamingModel, let startupError {
+        if hasNoBatchEndpoint, let startupError {
             stopStreaming()
             throw startupError
         }
@@ -157,7 +163,7 @@ final class StreamingTranscriptionSession: TranscriptionSession {
             stopStreaming()
             throw error
         }
-        if !isUnified, !requiresStreaming, !isDoubaoStreamingModel, !streamingService.isActive {
+        if !isUnified, !hasNoBatchEndpoint, !streamingService.isActive {
             streamingFailed = true
         }
 
@@ -180,7 +186,7 @@ final class StreamingTranscriptionSession: TranscriptionSession {
                 if isCancelled || Task.isCancelled || error is CancellationError {
                     throw CancellationError()
                 }
-                if isDoubaoStreamingModel {
+                if hasNoBatchEndpoint {
                     stopStreaming()
                     throw error
                 }
@@ -193,8 +199,8 @@ final class StreamingTranscriptionSession: TranscriptionSession {
 
         stopStreaming()
         try checkCancellation()
-        if isDoubaoStreamingModel {
-            throw StreamingTranscriptionError.serverError("豆包实时流式未返回完整识别结果，请检查流式识别密钥、流式资源 ID 或网络连接。")
+        if hasNoBatchEndpoint {
+            throw StreamingTranscriptionError.incompleteAudio
         }
 
         let fallbackStart = Date()

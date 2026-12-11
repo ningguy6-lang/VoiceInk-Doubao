@@ -50,9 +50,9 @@ class AudioTranscriptionService: ObservableObject {
             throw TranscriptionError.noAudioFile
         }
 
-        await MainActor.run {
-            isTranscribing = true
-        }
+        isTranscribing = true
+        currentError = nil
+        defer { isTranscribing = false }
 
         do {
             let mode = mode ?? ModeManager.shared.currentEffectiveConfiguration
@@ -72,7 +72,11 @@ class AudioTranscriptionService: ObservableObject {
             let modeEmoji = (mode?.isEnabled == true) ? mode?.icon.value : nil
 
             let transcriptionStart = Date()
-            var text = try await serviceRegistry.transcribe(audioURL: url, model: model, context: requestContext)
+            var text = try await AudioFileChunkTranscriber.transcribe(
+                url, maximumSeconds: AudioFileChunkTranscriber.maximumSeconds(for: model.provider), language: language
+            ) { chunk in
+                try await self.serviceRegistry.transcribe(audioURL: chunk, model: model, context: requestContext)
+            }
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
             text = TranscriptionOutputFilter.filter(text, language: language)
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -84,7 +88,6 @@ class AudioTranscriptionService: ObservableObject {
             }
 
             text = WordReplacementService.shared.applyReplacements(to: text, using: modelContext)
-            let cleanedText = text
 
             let audioAsset = AVURLAsset(url: url)
             let duration = CMTimeGetSeconds(try await audioAsset.load(.duration))
@@ -97,17 +100,11 @@ class AudioTranscriptionService: ObservableObject {
             let fileName = "retranscribed_\(UUID().uuidString).wav"
             let permanentURL = recordingsDirectory.appendingPathComponent(fileName)
 
-            do {
-                try FileManager.default.copyItem(at: url, to: permanentURL)
-            } catch {
-                logger.error("❌ Failed to create permanent copy of audio: \(error, privacy: .public)")
-                isTranscribing = false
-                throw error
-            }
-
-            let permanentURLString = permanentURL.absoluteString
-
-            let originalText = cleanedText
+            let transcription = Transcription(
+                text: text, duration: duration, transcriptionModelName: model.displayName,
+                transcriptionDuration: transcriptionDuration, modeName: modeName, modeEmoji: modeEmoji
+            )
+            var enhancementFailure: String?
             let enhancementConfiguration =
                 enhancementService
                 .flatMap { service in
@@ -126,111 +123,35 @@ class AudioTranscriptionService: ObservableObject {
                 enhancementConfiguration.isEnabled,
                 enhancementService.isConfigured(for: enhancementConfiguration)
             {
+                transcription.aiEnhancementModelName = enhancementConfiguration.modelName
+                    ?? enhancementConfiguration.provider?.defaultModel
+                transcription.promptName = enhancementConfiguration.prompt?.title
                 do {
-                    let enhancementResult = try await enhancementService.enhance(
-                        text,
-                        configuration: enhancementConfiguration,
-                        vocabulary: vocabulary
+                    let result = try await enhancementService.enhance(
+                        text, configuration: enhancementConfiguration, vocabulary: vocabulary
                     )
-                    let newTranscription = Transcription(
-                        text: originalText,
-                        duration: duration,
-                        enhancedText: enhancementResult.text,
-                        audioFileURL: permanentURLString,
-                        transcriptionModelName: model.displayName,
-                        aiEnhancementModelName: enhancementConfiguration.modelName
-                            ?? enhancementConfiguration.provider?.defaultModel,
-                        promptName: enhancementResult.promptName
-                            ?? enhancementConfiguration.prompt?.title,
-                        transcriptionDuration: transcriptionDuration,
-                        enhancementDuration: enhancementResult.duration,
-                        aiRequestSystemMessage: enhancementResult.systemMessage,
-                        aiRequestUserMessage: enhancementResult.userMessage,
-                        modeName: modeName,
-                        modeEmoji: modeEmoji
-                    )
-                    modelContext.insert(newTranscription)
-                    do {
-                        try modelContext.save()
-                        NotificationCenter.default.post(name: .transcriptionCreated, object: newTranscription)
-                        NotificationCenter.default.post(name: .transcriptionCompleted, object: newTranscription)
-                    } catch {
-                        logger.error("❌ Failed to save transcription: \(error, privacy: .public)")
-                    }
-                    await MainActor.run {
-                        isTranscribing = false
-                    }
-
-                    return AudioRetranscriptionResult(
-                        transcription: newTranscription,
-                        enhancementFailure: nil
-                    )
+                    transcription.enhancedText = result.text
+                    transcription.promptName = result.promptName ?? transcription.promptName
+                    transcription.enhancementDuration = result.duration
+                    transcription.aiRequestSystemMessage = result.systemMessage
+                    transcription.aiRequestUserMessage = result.userMessage
                 } catch {
-                    let failureDescription = EnhancementFailureFormatter.description(for: error)
-                    let failureMessage = EnhancementFailureFormatter.message(description: failureDescription)
-                    let newTranscription = Transcription(
-                        text: originalText,
-                        duration: duration,
-                        enhancedText: failureMessage,
-                        audioFileURL: permanentURLString,
-                        transcriptionModelName: model.displayName,
-                        aiEnhancementModelName: enhancementConfiguration.modelName
-                            ?? enhancementConfiguration.provider?.defaultModel,
-                        promptName: enhancementConfiguration.prompt?.title,
-                        transcriptionDuration: transcriptionDuration,
-                        modeName: modeName,
-                        modeEmoji: modeEmoji
-                    )
-                    modelContext.insert(newTranscription)
-                    do {
-                        try modelContext.save()
-                        NotificationCenter.default.post(name: .transcriptionCreated, object: newTranscription)
-                        NotificationCenter.default.post(name: .transcriptionCompleted, object: newTranscription)
-                    } catch {
-                        logger.error("❌ Failed to save transcription: \(error, privacy: .public)")
-                    }
-
-                    await MainActor.run {
-                        isTranscribing = false
-                    }
-
-                    return AudioRetranscriptionResult(
-                        transcription: newTranscription,
-                        enhancementFailure: failureDescription
-                    )
+                    try Task.checkCancellation()
+                    if error is CancellationError { throw error }
+                    let description = EnhancementFailureFormatter.description(for: error)
+                    transcription.enhancedText = EnhancementFailureFormatter.message(description: description)
+                    enhancementFailure = description
                 }
-            } else {
-                let newTranscription = Transcription(
-                    text: originalText,
-                    duration: duration,
-                    audioFileURL: permanentURLString,
-                    transcriptionModelName: model.displayName,
-                    promptName: nil,
-                    transcriptionDuration: transcriptionDuration,
-                    modeName: modeName,
-                    modeEmoji: modeEmoji
-                )
-                modelContext.insert(newTranscription)
-                do {
-                    try modelContext.save()
-                    NotificationCenter.default.post(name: .transcriptionCompleted, object: newTranscription)
-                } catch {
-                    logger.error("❌ Failed to save transcription: \(error, privacy: .public)")
-                }
-
-                await MainActor.run {
-                    isTranscribing = false
-                }
-
-                return AudioRetranscriptionResult(
-                    transcription: newTranscription,
-                    enhancementFailure: nil
-                )
             }
+
+            try Task.checkCancellation()
+            try transcription.insertCompleted(withAudioAt: permanentURL, in: modelContext) {
+                try FileManager.default.copyItem(at: url, to: permanentURL)
+            }
+            return AudioRetranscriptionResult(transcription: transcription, enhancementFailure: enhancementFailure)
         } catch {
             logger.error("❌ Transcription failed: \(error, privacy: .public)")
             currentError = .transcriptionFailed
-            isTranscribing = false
             throw error
         }
     }

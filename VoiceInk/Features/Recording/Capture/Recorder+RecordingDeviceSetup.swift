@@ -18,16 +18,21 @@ extension Recorder {
     func startHardwareRecording(
         _ recorder: CoreAudioRecorder,
         to url: URL,
-        deviceID: AudioDeviceID
-    ) async throws {
+        deviceID: AudioDeviceID,
+        requireLiveSignal: Bool = false
+    ) async throws -> RecordingStartOutcome {
         let selectedChannels = deviceManager.selectedInputChannels(for: deviceID)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<RecordingStartOutcome, Error>) in
             audioSetupQueue.async {
                 do {
-                    try recorder.startRecording(
-                        toOutputFile: url, deviceID: deviceID, selectedInputChannels: selectedChannels
+                    let outcome = try recorder.startRecording(
+                        toOutputFile: url,
+                        deviceID: deviceID,
+                        selectedInputChannels: selectedChannels,
+                        requireLiveSignal: requireLiveSignal
                     )
-                    continuation.resume()
+                    continuation.resume(returning: outcome)
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -46,7 +51,7 @@ extension Recorder {
         // Core Audio object IDs can change on reconnect, or be reused for another input.
         // Compare the stable UID for every route, including closed-lid fallbacks.
         let lastDeviceUID = UserDefaults.standard.string(forKey: "lastUsedMicrophoneDeviceUID")
-        guard device.uid != lastDeviceUID else { return }
+        guard isDeviceSwitch || device.uid != lastDeviceUID else { return }
 
         recordingDeviceNotificationTask?.cancel()
         // Let the caller finish recording startup before constructing the notification window.
@@ -67,40 +72,64 @@ extension Recorder {
     }
 
     private func handleRecordingDeviceChange(_ notification: Notification) async {
-        guard let request = notification.object as? RecordingDeviceChangeRequest else { return }
-        guard let fallbackDeviceID = request.fallbackDeviceID else {
-            deviceManager.recordingDeviceChangeFinished()
-            showNoFallbackNotification(reason: request.reason)
-            return
-        }
-        guard let recorder else {
-            deviceManager.recordingDeviceChangeFinished()
-            return
-        }
-        let selectedChannels = deviceManager.selectedInputChannels(for: fallbackDeviceID)
-
-        do {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                audioSetupQueue.async {
-                    do {
-                        try recorder.switchDevice(to: fallbackDeviceID, selectedInputChannels: selectedChannels)
-                        continuation.resume()
-                    } catch {
-                        continuation.resume(throwing: error)
+        guard recordingInputMonitor != nil, let request = notification.object as? RecordingDeviceChangeRequest,
+              deviceManager.recordingDeviceSession.pending?.id == request.id, let recorder else { return }
+        let channels = request.target.flatMap { deviceManager.selectedInputChannels(for: $0.id) }
+        let rollbackChannels = request.rollback.flatMap { deviceManager.selectedInputChannels(for: $0.id) }
+        let route: RecordingInput? = await withCheckedContinuation { continuation in
+            audioSetupQueue.async { [logger] in
+                do {
+                    try recorder.switchDevice(to: request.target?.id, expectedUID: request.target?.uid, selectedInputChannels: channels)
+                    continuation.resume(returning: request.target)
+                } catch {
+                    logger.error("Failed to switch recording input: \(error, privacy: .public)")
+                    if let rollback = request.rollback {
+                        do {
+                            try recorder.switchDevice(to: rollback.id, expectedUID: rollback.uid, selectedInputChannels: rollbackChannels)
+                            continuation.resume(returning: rollback)
+                            return
+                        } catch {
+                            logger.error("Failed to restore recording input: \(error, privacy: .public)")
+                        }
                     }
+                    continuation.resume(returning: nil)
                 }
             }
+        }
+        guard deviceManager.recordingDeviceSession.finish(request, using: route) else { return }
+        activeRecordingUsesBluetooth = route.map { deviceManager.isBluetoothDevice($0.id) } ?? false
+        // A device can disappear or return while HAL starts. Reconcile against the latest list.
+        deviceManager.reconcileRecordingInput()
+        if let route {
+            inputUnavailableNotified = false
+            if route == request.target { showRecordingDeviceNotification(for: route.id, isDeviceSwitch: true) }
+        } else if deviceManager.recordingDeviceSession.pending == nil && !inputUnavailableNotified {
+            inputUnavailableNotified = true
+            showNoFallbackNotification(reason: request.reason)
+        }
+    }
 
-            deviceManager.recordingDeviceChangeFinished(activeDeviceID: fallbackDeviceID)
-            showRecordingDeviceNotification(for: fallbackDeviceID, isDeviceSwitch: true)
-        } catch {
-            deviceManager.recordingDeviceChangeFinished()
-            logger.error("Failed to switch recording devices: \(error, privacy: .public)")
-            NotificationManager.shared.showNotification(
-                title: String(localized: "VoiceInk could not switch to another microphone."),
-                type: .error,
-                duration: 7.0
-            )
+    func monitorRecordingInput(_ recorder: CoreAudioRecorder) {
+        recordingInputMonitor?.cancel()
+        recordingInputMonitor = Task { @MainActor [weak self, weak recorder] in
+            var previousRoute: RecordingInput?
+            var previousProgress: UInt64 = 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard let self, let recorder, self.deviceManager.isRecordingActive else { return }
+                let session = self.deviceManager.recordingDeviceSession
+                let progress = recorder.captureProgress
+                let stalled = self.activeRecordingUsesBluetooth && session.input == previousRoute
+                    && progress == previousProgress
+                if session.pending == nil && (session.input == nil || stalled) {
+                    // HFP can stop delivering callbacks while its Core Audio object is still listed.
+                    self.deviceManager.refreshAvailableDevicesSynchronously()
+                    if session.input == nil { self.deviceManager.recordingDeviceSession.allowRetry() }
+                    self.deviceManager.reconcileRecordingInput(stalled: stalled)
+                }
+                previousRoute = session.pending == nil ? session.input : nil
+                previousProgress = progress
+            }
         }
     }
 
@@ -109,7 +138,8 @@ extension Recorder {
             internalMicrophoneBlockedByClosedLid: reason == .closedLid
         )
         NotificationManager.shared.showNotification(
-            title: presentation.title,
+            title: reason == .closedLid ? presentation.title
+                : String(localized: "Recording paused. Capture will resume when a microphone is available."),
             type: .error,
             duration: 7.0,
             actionButton: (presentation.actionLabel, presentation.action)

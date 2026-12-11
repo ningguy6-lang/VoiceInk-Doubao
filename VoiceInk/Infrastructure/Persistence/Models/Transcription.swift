@@ -83,4 +83,24 @@ final class Transcription {
         aiRequestSystemMessage = nil
         aiRequestUserMessage = nil
     }
+
+    /// Insert a finished import or retranscription once its private audio copy is ready.
+    @MainActor
+    func insertCompleted(withAudioAt destination: URL, in context: ModelContext, writeAudio: () throws -> Void) throws {
+        let files = FileManager.default
+        try files.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeAudio()
+        audioFileURL = destination.absoluteString
+        transcriptionStatus = TranscriptionStatus.completed.rawValue
+        context.insert(self)
+        do {
+            try context.save()
+        } catch {
+            context.delete(self)
+            try? files.removeItem(at: destination)
+            throw error
+        }
+        NotificationCenter.default.post(name: .transcriptionCreated, object: self)
+        NotificationCenter.default.post(name: .transcriptionCompleted, object: self)
+    }
 }

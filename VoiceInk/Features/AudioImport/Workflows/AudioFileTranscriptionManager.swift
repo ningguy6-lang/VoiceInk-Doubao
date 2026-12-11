@@ -1,4 +1,3 @@
-import AVFoundation
 import Foundation
 import SwiftData
 import SwiftUI
@@ -20,8 +19,6 @@ class AudioTranscriptionManager: ObservableObject {
     private var processingGeneration: UInt64 = 0
     private let audioProcessor = AudioProcessor()
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "AudioTranscriptionManager")
-
-    private init() {}
 
     // MARK: - Queue Management
 
@@ -71,26 +68,61 @@ class AudioTranscriptionManager: ObservableObject {
 
     /// Start processing pending items in the queue sequentially.
     func startProcessing(modelContext: ModelContext, engine: VoiceInkEngine, mode: ModeConfig) {
-        guard !isProcessingQueue else { return }
+        let registry = TranscriptionServiceRegistry(
+            modelProvider: engine.whisperModelManager,
+            modelsDirectory: engine.whisperModelManager.modelsDirectory,
+            modelContext: modelContext
+        )
+        startProcessing(modelContext: modelContext, recordingsDirectory: engine.recordingsDirectory) { item, workingURL in
+            try await self.transcribeItem(
+                item, to: workingURL, modelContext: modelContext, engine: engine, mode: mode, serviceRegistry: registry
+            )
+        } cleanup: {
+            await registry.cleanup()
+        }
+    }
+
+    @discardableResult
+    func startProcessing(
+        modelContext: ModelContext, recordingsDirectory: URL,
+        transcribe: @escaping @MainActor (AudioFileQueueItem, URL) async throws -> Transcription,
+        cleanup: @escaping @MainActor () async -> Void = {}
+    ) -> Task<Void, Never>? {
+        guard !isProcessingQueue else { return nil }
         isProcessingQueue = true
         processingGeneration &+= 1
         let generation = processingGeneration
 
-        processingTask = Task { [weak self] in
-            guard let self else { return }
-
-            while let item = self.nextPendingItem() {
-                guard !Task.isCancelled else { break }
-                await self.processItem(item, modelContext: modelContext, engine: engine, mode: mode)
+        let task = Task {
+            while !Task.isCancelled, let item = nextPendingItem() {
+                item.status = .processing(phase: .loading)
+                do {
+                    try await processItem(
+                        item, in: modelContext, recordingsDirectory: recordingsDirectory, transcribe: transcribe
+                    )
+                } catch {
+                    // Cancel already requeued this item. A retry may now own its status.
+                    if Task.isCancelled { break }
+                    if error is CancellationError {
+                        item.status = .pending
+                        break
+                    }
+                    logger.error("Transcription error: \(error, privacy: .public)")
+                    item.status = .failed(message: error.localizedDescription)
+                }
             }
-
-            if self.processingGeneration == generation {
-                self.isProcessingQueue = false
+            await cleanup()
+            if processingGeneration == generation {
+                isProcessingQueue = false
+                processingTask = nil
             }
         }
+        processingTask = task
+        return task
     }
 
     func cancelProcessing() {
+        processingGeneration &+= 1
         processingTask?.cancel()
         processingTask = nil
         isProcessingQueue = false
@@ -120,170 +152,145 @@ class AudioTranscriptionManager: ObservableObject {
     }
 
     private func processItem(
-        _ item: AudioFileQueueItem, modelContext: ModelContext, engine: VoiceInkEngine, mode: ModeConfig
-    ) async {
-        let serviceRegistry = TranscriptionServiceRegistry(
-            modelProvider: engine.whisperModelManager,
-            modelsDirectory: engine.whisperModelManager.modelsDirectory,
-            modelContext: modelContext
-        )
+        _ item: AudioFileQueueItem, in modelContext: ModelContext, recordingsDirectory: URL,
+        transcribe: @MainActor (AudioFileQueueItem, URL) async throws -> Transcription
+    ) async throws {
+        let files = FileManager.default
+        let name = "transcribed_\(UUID().uuidString).wav"
+        let workingURL = files.temporaryDirectory.appendingPathComponent(name)
+        defer { try? files.removeItem(at: workingURL) }
+        let transcription = try await transcribe(item, workingURL)
+        try Task.checkCancellation()
 
-        do {
-            guard
-                let transcriptionConfiguration = ModeRuntimeResolver.transcriptionConfiguration(
-                    mode: mode,
-                    transcriptionModelManager: engine.transcriptionModelManager
-                )
-            else {
-                throw TranscriptionError.noModelSelected
-            }
-            let currentModel = transcriptionConfiguration.model
+        // Publish the finished WAV and its row together, after the last suspension point.
+        let permanentURL = recordingsDirectory.appendingPathComponent(name)
+        try transcription.insertCompleted(withAudioAt: permanentURL, in: modelContext) {
+            try files.moveItem(at: workingURL, to: permanentURL)
+        }
+        item.transcription = transcription
+        item.status = .completed
+        lastCompletedItemId = item.id
+    }
 
-            // Phase: Loading
-            item.status = .processing(phase: .loading)
-            try Task.checkCancellation()
-
-            // Phase: Processing Audio
-            item.status = .processing(phase: .processingAudio)
-
-            let accessing = item.url.startAccessingSecurityScopedResource()
-            defer { if accessing { item.url.stopAccessingSecurityScopedResource() } }
-
-            let samples = try await audioProcessor.processAudioToSamples(item.url)
-            try Task.checkCancellation()
-
-            let audioAsset = AVURLAsset(url: item.url)
-            let duration = CMTimeGetSeconds(try await audioAsset.load(.duration))
-
-            let recordingsDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[
-                0
-            ]
-            .appendingPathComponent("com.prakashjoshipax.VoiceInk")
-            .appendingPathComponent("Recordings")
-
-            let fileName = "transcribed_\(UUID().uuidString).wav"
-            let permanentURL = recordingsDirectory.appendingPathComponent(fileName)
-
-            try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
-            try audioProcessor.saveSamplesAsWav(samples: samples, to: permanentURL)
-            try Task.checkCancellation()
-
-            // Phase: Transcribing
-            item.status = .processing(phase: .transcribing)
-            let vocabulary = CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
-            let transcriptionStart = Date()
-            var text = try await serviceRegistry.transcribe(
-                audioURL: permanentURL,
-                model: currentModel,
-                context: transcriptionConfiguration.requestContext.withVocabulary(vocabulary)
+    private func transcribeItem(
+        _ item: AudioFileQueueItem, to workingURL: URL,
+        modelContext: ModelContext, engine: VoiceInkEngine, mode: ModeConfig, serviceRegistry: TranscriptionServiceRegistry
+    ) async throws -> Transcription {
+        guard
+            let transcriptionConfiguration = ModeRuntimeResolver.transcriptionConfiguration(
+                mode: mode,
+                transcriptionModelManager: engine.transcriptionModelManager
             )
-            let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
-            text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            text = try await vocabulary.correctTranscription(text)
+        else {
+            throw TranscriptionError.noModelSelected
+        }
+        let currentModel = transcriptionConfiguration.model
 
-            let modeMetadata = transcriptionConfiguration.metadata
-            let formattingConfiguration = ModeRuntimeResolver.transcriptionFormattingConfiguration(mode: mode)
+        // Phase: Processing Audio
+        item.status = .processing(phase: .processingAudio)
 
-            if formattingConfiguration.isTextFormattingEnabled {
-                text = ParagraphFormatter.format(text)
+        let accessing = item.url.startAccessingSecurityScopedResource()
+        defer { if accessing { item.url.stopAccessingSecurityScopedResource() } }
+
+        let duration = try await audioProcessor.prepareWAV(from: item.url, to: workingURL)
+        try Task.checkCancellation()
+
+        // Phase: Transcribing
+        item.status = .processing(phase: .transcribing)
+        let vocabulary = CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
+        let transcriptionStart = Date()
+        let context = transcriptionConfiguration.requestContext.withVocabulary(vocabulary)
+        var text = try await AudioFileChunkTranscriber.transcribe(
+            workingURL, maximumSeconds: AudioFileChunkTranscriber.maximumSeconds(for: currentModel.provider),
+            language: transcriptionConfiguration.language
+        ) { chunk in
+            try await serviceRegistry.transcribe(audioURL: chunk, model: currentModel, context: context)
+        }
+        try Task.checkCancellation()
+        let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
+        text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = try await vocabulary.correctTranscription(text)
+
+        let modeMetadata = transcriptionConfiguration.metadata
+        let formattingConfiguration = ModeRuntimeResolver.transcriptionFormattingConfiguration(mode: mode)
+
+        if formattingConfiguration.isTextFormattingEnabled {
+            text = ParagraphFormatter.format(text)
+        }
+
+        text = WordReplacementService.shared.applyReplacements(to: text, using: modelContext)
+        let cleanedText = text
+        try Task.checkCancellation()
+
+        // Handle enhancement if enabled
+        let enhancementConfiguration = engine.enhancementService
+            .flatMap { enhancementService in
+                enhancementService.getAIService().map { aiService in
+                    ModeRuntimeResolver.currentEnhancementConfiguration(
+                        mode: mode,
+                        enhancementService: enhancementService,
+                        aiService: aiService
+                    )
+                }
             }
 
-            text = WordReplacementService.shared.applyReplacements(to: text, using: modelContext)
-            let cleanedText = text
-            try Task.checkCancellation()
-
-            // Handle enhancement if enabled
-            var transcription: Transcription
-
-            let enhancementConfiguration = engine.enhancementService
-                .flatMap { enhancementService in
-                    enhancementService.getAIService().map { aiService in
-                        ModeRuntimeResolver.currentEnhancementConfiguration(
-                            mode: mode,
-                            enhancementService: enhancementService,
-                            aiService: aiService
-                        )
-                    }
-                }
-
-            if let enhancementService = engine.enhancementService,
-                let enhancementConfiguration,
-                enhancementConfiguration.isEnabled,
-                enhancementService.isConfigured(for: enhancementConfiguration)
-            {
-                item.status = .processing(phase: .enhancing)
-                do {
-                    let enhancementResult = try await enhancementService.enhance(
-                        text,
-                        configuration: enhancementConfiguration,
-                        vocabulary: vocabulary
-                    )
-                    transcription = Transcription(
-                        text: cleanedText,
-                        duration: duration,
-                        enhancedText: enhancementResult.text,
-                        audioFileURL: permanentURL.absoluteString,
-                        transcriptionModelName: currentModel.displayName,
-                        aiEnhancementModelName: enhancementConfiguration.modelName
-                            ?? enhancementConfiguration.provider?.defaultModel,
-                        promptName: enhancementResult.promptName
-                            ?? enhancementConfiguration.prompt?.title,
-                        transcriptionDuration: transcriptionDuration,
-                        enhancementDuration: enhancementResult.duration,
-                        aiRequestSystemMessage: enhancementResult.systemMessage,
-                        aiRequestUserMessage: enhancementResult.userMessage,
-                        modeName: modeMetadata.name,
-                        modeEmoji: modeMetadata.emoji
-                    )
-                } catch {
-                    let failureMessage = EnhancementFailureFormatter.message(for: error)
-                    transcription = Transcription(
-                        text: cleanedText,
-                        duration: duration,
-                        enhancedText: failureMessage,
-                        audioFileURL: permanentURL.absoluteString,
-                        transcriptionModelName: currentModel.displayName,
-                        aiEnhancementModelName: enhancementConfiguration.modelName
-                            ?? enhancementConfiguration.provider?.defaultModel,
-                        promptName: enhancementConfiguration.prompt?.title,
-                        transcriptionDuration: transcriptionDuration,
-                        modeName: modeMetadata.name,
-                        modeEmoji: modeMetadata.emoji
-                    )
-                }
-            } else {
-                transcription = Transcription(
+        if let enhancementService = engine.enhancementService,
+            let enhancementConfiguration,
+            enhancementConfiguration.isEnabled,
+            enhancementService.isConfigured(for: enhancementConfiguration)
+        {
+            item.status = .processing(phase: .enhancing)
+            do {
+                let enhancementResult = try await enhancementService.enhance(
+                    text,
+                    configuration: enhancementConfiguration,
+                    vocabulary: vocabulary
+                )
+                return Transcription(
                     text: cleanedText,
                     duration: duration,
-                    audioFileURL: permanentURL.absoluteString,
+                    enhancedText: enhancementResult.text,
                     transcriptionModelName: currentModel.displayName,
-                    promptName: nil,
+                    aiEnhancementModelName: enhancementConfiguration.modelName
+                        ?? enhancementConfiguration.provider?.defaultModel,
+                    promptName: enhancementResult.promptName
+                        ?? enhancementConfiguration.prompt?.title,
+                    transcriptionDuration: transcriptionDuration,
+                    enhancementDuration: enhancementResult.duration,
+                    aiRequestSystemMessage: enhancementResult.systemMessage,
+                    aiRequestUserMessage: enhancementResult.userMessage,
+                    modeName: modeMetadata.name,
+                    modeEmoji: modeMetadata.emoji
+                )
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                let failureMessage = EnhancementFailureFormatter.message(for: error)
+                return Transcription(
+                    text: cleanedText,
+                    duration: duration,
+                    enhancedText: failureMessage,
+                    transcriptionModelName: currentModel.displayName,
+                    aiEnhancementModelName: enhancementConfiguration.modelName
+                        ?? enhancementConfiguration.provider?.defaultModel,
+                    promptName: enhancementConfiguration.prompt?.title,
                     transcriptionDuration: transcriptionDuration,
                     modeName: modeMetadata.name,
                     modeEmoji: modeMetadata.emoji
                 )
             }
-
-            modelContext.insert(transcription)
-            try modelContext.save()
-            NotificationCenter.default.post(name: .transcriptionCreated, object: transcription)
-            NotificationCenter.default.post(name: .transcriptionCompleted, object: transcription)
-
-            item.transcription = transcription
-            item.status = .completed
-            lastCompletedItemId = item.id
-
-        } catch {
-            if Task.isCancelled || error is CancellationError {
-                item.status = .pending
-            } else {
-                logger.error("Transcription error: \(error, privacy: .public)")
-                item.status = .failed(message: error.localizedDescription)
-            }
+        } else {
+            return Transcription(
+                text: cleanedText,
+                duration: duration,
+                transcriptionModelName: currentModel.displayName,
+                promptName: nil,
+                transcriptionDuration: transcriptionDuration,
+                modeName: modeMetadata.name,
+                modeEmoji: modeMetadata.emoji
+            )
         }
-
-        await serviceRegistry.cleanup()
     }
 }
 

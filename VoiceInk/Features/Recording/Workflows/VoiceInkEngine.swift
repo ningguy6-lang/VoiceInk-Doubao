@@ -5,7 +5,7 @@ import SwiftData
 import SwiftUI
 import os
 
-private final class RealtimeAudioChunkGate: @unchecked Sendable {
+final class RealtimeAudioChunkGate: @unchecked Sendable {
     private struct State {
         var bufferedChunks: [Data] = []
         var callback: ((Data) -> Void)?
@@ -103,6 +103,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
     @Published var isRecordingInstructionSegment = false
     @Published var liveSwitchBannerText: String? = nil
     var currentSession: TranscriptionSession?
+    private weak var pendingRealtimeAudioGate: RealtimeAudioChunkGate?
     private var currentSessionTranscriptionConfiguration: TranscriptionRuntimeConfiguration?
     private var instructionSplitTimestamp: TimeInterval?
     private var detachedLeadingSession: TranscriptionSession?
@@ -198,9 +199,19 @@ class VoiceInkEngine: NSObject, ObservableObject {
             let audioURL = recordedFile
             let contextStore = activeRecordingContextStore
             let contextCaptureTasks = activeRecordingContextTasks
-            let session = currentSession
             let transcriptionConfiguration = currentSessionTranscriptionConfiguration
                 ?? ModeRuntimeResolver.transcriptionConfiguration(transcriptionModelManager: transcriptionModelManager)
+            // A short recording can stop while website mode detection is still pending.
+            // Streaming-only modes must receive the buffered microphone audio before stop drains it.
+            if currentSession == nil, let gate = pendingRealtimeAudioGate,
+                let transcriptionConfiguration,
+                !TranscriptionRealtimeSupport.supportsFileTranscription(for: transcriptionConfiguration.model),
+                let startID = activeRecordingStartID
+            {
+                prepareRealtimeSession(for: transcriptionConfiguration, gate: gate, startID: startID)
+            }
+            pendingRealtimeAudioGate = nil
+            let session = currentSession
             let splitInput = TranscriptionPipeline.InstructionSplitInput(
                 splitTimestamp: instructionSplitTimestamp,
                 leadingStreamingTask: detachedLeadingTranscriptTask,
@@ -302,6 +313,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
             recordingState = .starting
 
             let realtimeAudioGate = RealtimeAudioChunkGate()
+            pendingRealtimeAudioGate = realtimeAudioGate
             recorder.onAudioChunk = realtimeAudioGate.receive
 
             // Dispatch CoreAudio hardware start immediately on this MainActor turn so mic wake-up
@@ -329,7 +341,6 @@ class VoiceInkEngine: NSObject, ObservableObject {
                 let canSpeculativelyConnect = modeId != nil || !ModeManager.shared.hasEnabledURLTriggers
                 var speculativeSession: TranscriptionSession?
                 var speculativeConfig: TranscriptionRuntimeConfiguration?
-                var speculativePrepareTask: Task<((Data) -> Void)?, Error>?
 
                 if canSpeculativelyConnect,
                     let quickConfig = ModeRuntimeResolver.transcriptionConfiguration(
@@ -342,33 +353,9 @@ class VoiceInkEngine: NSObject, ObservableObject {
                         language: quickConfig.language,
                         clipboardText: clipboardText
                     )
-                    if let contextStore = self.activeRecordingContextStore {
-                        let session = self.serviceRegistry.createSession(
-                            for: quickConfig,
-                            onPartialTranscript: { [weak self] partial in
-                                Task { @MainActor in
-                                    guard let self,
-                                        self.activeRecordingStartID == startID,
-                                        self.recordingState == .recording
-                                    else {
-                                        return
-                                    }
-                                    self.partialTranscript = partial
-                                }
-                            }
-                        )
-                        speculativeSession = session
-                        speculativeConfig = quickConfig
-                        self.currentSession = session
-                        self.currentSessionTranscriptionConfiguration = quickConfig
-                        let initialVocabulary = contextStore.vocabularyPreparation.current
-                        speculativePrepareTask = Task { @MainActor in
-                            try await session.prepare(
-                                configuration: quickConfig,
-                                vocabulary: initialVocabulary
-                            )
-                        }
-                    }
+                    self.prepareRealtimeSession(for: quickConfig, gate: realtimeAudioGate, startID: startID)
+                    speculativeSession = self.currentSession
+                    speculativeConfig = quickConfig
                 }
 
                 do {
@@ -380,11 +367,11 @@ class VoiceInkEngine: NSObject, ObservableObject {
                     else {
                         ShortcutDiagnostics.notice("recording-start result=aborted startID=\(startID) currentStart=\(self.activeRecordingStartID == startID) visible=\(self.recorderUIManager?.isRecorderPanelVisible ?? false) cancelled=\(self.shouldCancelRecording)")
                         activeModeTask.cancel()
-                        speculativePrepareTask?.cancel()
                         speculativeSession?.cancel()
                         let shouldKeepRecordingFile = self.shouldCancelRecording
                         if self.activeRecordingStartID == startID {
                             await self.recorder.stopRecording()
+                            guard self.activeRecordingStartID == startID else { return }
                             if !shouldKeepRecordingFile {
                                 self.recordedFile = nil
                             }
@@ -413,8 +400,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                         self.activeRecordingStartID == startID,
                         !self.shouldCancelRecording
                     else {
-                        speculativePrepareTask?.cancel()
-                        speculativeSession?.cancel()
+                        // Normal stop owns the prepared session until its transcript is finalized.
                         return
                     }
 
@@ -438,6 +424,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
                                 actionButton: (failure.actionLabel, failure.action)
                             )
                             await self.recorder.stopRecording()
+                            guard self.activeRecordingStartID == startID, !self.shouldCancelRecording else { return }
                             try? FileManager.default.removeItem(at: permanentURL)
                             self.recordedFile = nil
                             self.recordingState = .idle
@@ -458,66 +445,16 @@ class VoiceInkEngine: NSObject, ObservableObject {
                         )
                     }
 
-                    if let speculativePrepareTask {
-                        let realCallback = try await speculativePrepareTask.value
-                        guard self.recordingState == .recording,
-                            self.activeRecordingStartID == startID,
-                            !self.shouldCancelRecording
-                        else {
-                            speculativeSession?.cancel()
-                            return
-                        }
-                        if let realCallback {
-                            let droppedStartupChunks = realtimeAudioGate.activate(realCallback)
-                            if droppedStartupChunks > 0 {
-                                self.logger.warning(
-                                    "Realtime startup audio gate dropped \(droppedStartupChunks, privacy: .public) chunks before streaming became active"
-                                )
-                            }
+                    if speculativeSession == nil {
+                        if self.serviceRegistry.shouldUseRealtimeTranscription(for: transcriptionConfiguration) {
+                            self.prepareRealtimeSession(for: transcriptionConfiguration, gate: realtimeAudioGate, startID: startID)
                         } else {
-                            _ = realtimeAudioGate.reset()
+                            self.currentSession = nil
+                            self.currentSessionTranscriptionConfiguration = nil
+                            self.pendingRealtimeAudioGate = nil
                             self.recorder.onAudioChunk = nil
-                        }
-                    } else if self.serviceRegistry.shouldUseRealtimeTranscription(for: transcriptionConfiguration),
-                        let contextStore = self.activeRecordingContextStore
-                    {
-                        let session = self.serviceRegistry.createSession(
-                            for: transcriptionConfiguration,
-                            onPartialTranscript: { [weak self] partial in
-                                Task { @MainActor in
-                                    guard let self,
-                                        self.activeRecordingStartID == startID,
-                                        self.recordingState == .recording
-                                    else {
-                                        return
-                                    }
-                                    self.partialTranscript = partial
-                                }
-                            }
-                        )
-                        self.currentSession = session
-                        self.currentSessionTranscriptionConfiguration = transcriptionConfiguration
-                        let realCallback = try await session.prepare(
-                            configuration: transcriptionConfiguration,
-                            vocabulary: contextStore.vocabularyPreparation.current
-                        )
-
-                        if let realCallback {
-                            let droppedStartupChunks = realtimeAudioGate.activate(realCallback)
-                            if droppedStartupChunks > 0 {
-                                self.logger.warning(
-                                    "Realtime startup audio gate dropped \(droppedStartupChunks, privacy: .public) chunks before streaming became active"
-                                )
-                            }
-                        } else {
                             _ = realtimeAudioGate.reset()
-                            self.recorder.onAudioChunk = nil
                         }
-                    } else {
-                        self.currentSession = nil
-                        self.currentSessionTranscriptionConfiguration = nil
-                        self.recorder.onAudioChunk = nil
-                        _ = realtimeAudioGate.reset()
                     }
 
                     self.scheduleVoiceInkRefinePreparation(for: startID)
@@ -552,24 +489,18 @@ class VoiceInkEngine: NSObject, ObservableObject {
                                 for: transcribeCppModel)
                         }
                     }
-                } catch is CancellationError where self.activeRecordingStartID != startID || self.shouldCancelRecording {
-                    activeModeTask.cancel()
-                    speculativePrepareTask?.cancel()
-                    speculativeSession?.cancel()
-                    return
                 } catch {
                     activeModeTask.cancel()
-                    speculativePrepareTask?.cancel()
                     speculativeSession?.cancel()
+                    guard self.activeRecordingStartID == startID, !self.shouldCancelRecording else { return }
                     self.logger.error("Recording failed to start: \(error, privacy: .public)")
                     let audioFailure = self.recordingAudioFailure(for: error)
                     if audioFailure == nil {
                         await self.recorder.stopRecording()
+                        guard self.activeRecordingStartID == startID, !self.shouldCancelRecording else { return }
                     }
                     self.cancelCurrentSession()
-                    if let recordedFile = self.recordedFile {
-                        try? FileManager.default.removeItem(at: recordedFile)
-                    }
+                    try? FileManager.default.removeItem(at: permanentURL)
                     self.recordingState = .idle
                     self.recordedFile = nil
                     self.activeRecordingStartID = nil
@@ -720,7 +651,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
         // leading live stream in the background and start a fresh streaming session for the instruction.
         guard detachedLeadingTranscriptTask == nil,
             let config = currentSessionTranscriptionConfiguration,
-            TranscriptionRealtimeSupport.isRequired(for: config.model),
+            !TranscriptionRealtimeSupport.supportsFileTranscription(for: config.model),
             let existingSession = currentSession,
             let audioURL = recordedFile,
             let startID = activeRecordingStartID
@@ -739,34 +670,22 @@ class VoiceInkEngine: NSObject, ObservableObject {
         recorder.onAudioChunk = nextGate.receive
         partialTranscript = ""
 
-        let nextSession = serviceRegistry.createSession(
-            for: config,
-            onPartialTranscript: { [weak self] partial in
-                Task { @MainActor in
-                    guard let self,
-                        self.activeRecordingStartID == startID,
-                        self.recordingState == .recording
-                    else {
-                        return
-                    }
-                    self.partialTranscript = partial
-                }
-            }
-        )
-        currentSession = nextSession
+        prepareRealtimeSession(for: config, gate: nextGate, startID: startID)
+    }
 
-        do {
-            if let callback = try await nextSession.prepare(configuration: config, vocabulary: currentVocabulary) {
-                _ = nextGate.activate(callback)
-            } else {
-                _ = nextGate.reset()
-                recorder.onAudioChunk = nil
-            }
-        } catch {
-            logger.error("Failed to start trailing streaming session after instruction split: \(error, privacy: .public)")
-            _ = nextGate.reset()
-            recorder.onAudioChunk = nil
+    private func prepareRealtimeSession(
+        for configuration: TranscriptionRuntimeConfiguration, gate: RealtimeAudioChunkGate, startID: UUID
+    ) {
+        let session = serviceRegistry.createSession(for: configuration) { [weak self] partial in
+            guard let self, self.activeRecordingStartID == startID, self.recordingState == .recording else { return }
+            self.partialTranscript = partial
         }
+        let vocabulary = activeRecordingContextStore?.vocabularyPreparation.current
+            ?? CustomVocabularyService.shared.loadSavedVocabulary(from: modelContext)
+        session.prepare(configuration: configuration, vocabulary: vocabulary, audioGate: gate)
+        currentSession = session
+        currentSessionTranscriptionConfiguration = configuration
+        pendingRealtimeAudioGate = nil
     }
 
     // MARK: - Pipeline Dispatch
@@ -933,9 +852,13 @@ class VoiceInkEngine: NSObject, ObservableObject {
     func cancelRecording() async {
         let shouldFinishSessionImmediately: Bool
         switch recordingState {
-        case .starting, .recording:
+        case .starting:
             requestRecordingCancellation()
-            await finishActiveRecorderCancellation()
+            await finishActiveRecorderCancellation(discardEmptyFile: true)
+            shouldFinishSessionImmediately = false
+        case .recording:
+            requestRecordingCancellation()
+            await finishActiveRecorderCancellation(discardEmptyFile: false)
             shouldFinishSessionImmediately = false
         case .transcribing, .enhancing:
             requestRecordingCancellation()
@@ -987,11 +910,23 @@ class VoiceInkEngine: NSObject, ObservableObject {
         cancelCurrentSession()
     }
 
-    private func finishActiveRecorderCancellation() async {
+    private func finishActiveRecorderCancellation(discardEmptyFile: Bool = false) async {
         activeRecordingStartID = nil
         clearActiveRecordingContext()
+        let canceledURL = recordedFile
         await recorder.stopRecording()
-        await saveCanceledRecording()
+        if discardEmptyFile {
+            let capturedDuration = canceledURL.flatMap { AudioFileSlicer.fastWAVDurationSeconds(at: $0) } ?? 0
+            if capturedDuration <= 0 {
+                if let canceledURL {
+                    try? FileManager.default.removeItem(at: canceledURL)
+                }
+            } else {
+                await saveCanceledRecording()
+            }
+        } else {
+            await saveCanceledRecording()
+        }
         recordedFile = nil
         partialTranscript = ""
         isRecordingInstructionSegment = false
@@ -1132,6 +1067,7 @@ class VoiceInkEngine: NSObject, ObservableObject {
     }
 
     private func cancelCurrentSession() {
+        pendingRealtimeAudioGate = nil
         currentSession?.cancel()
         currentSession = nil
         currentSessionTranscriptionConfiguration = nil

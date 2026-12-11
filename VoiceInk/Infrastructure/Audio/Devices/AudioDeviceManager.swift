@@ -32,13 +32,14 @@ class AudioDeviceManager: ObservableObject {
     private let channelDiscoveryQueue = DispatchQueue(
         label: "com.prakashjoshipax.voiceink.audioChannelDiscovery", qos: .userInitiated)
     private struct DeviceClassification: Sendable {
+        let uid: String?
         let isInternalMicrophone: Bool
         let transportType: UInt32
     }
     private let deviceClassificationCache = OSAllocatedUnfairLock<[AudioDeviceID: DeviceClassification]>(initialState: [:])
 
     var isRecordingActive: Bool { recordingDeviceSession.isActive }
-    var activeRecordingDeviceID: AudioDeviceID? { recordingDeviceSession.activeDeviceID }
+    var activeRecordingDeviceID: AudioDeviceID? { recordingDeviceSession.input?.id }
     var isClamshellClosed: Bool { clamshellStateMonitor?.isClosed == true }
 
     static let shared = AudioDeviceManager()
@@ -209,7 +210,7 @@ class AudioDeviceManager: ObservableObject {
                 transportType: transport
             )
             result[device.id] = DeviceClassification(
-                isInternalMicrophone: isInternal,
+                uid: device.uid, isInternalMicrophone: isInternal,
                 transportType: transport
             )
         }
@@ -238,6 +239,7 @@ class AudioDeviceManager: ObservableObject {
         }
 
         let deviceCount = Int(propertySize) / MemoryLayout<AudioDeviceID>.size
+        guard deviceCount > 0 else { return [] }
         var deviceIDs = [AudioDeviceID](repeating: 0, count: deviceCount)
 
         result = AudioObjectGetPropertyData(
@@ -317,6 +319,7 @@ class AudioDeviceManager: ObservableObject {
             return false
         }
 
+        guard propertySize >= MemoryLayout<AudioBufferList>.size else { return false }
         let bufferListStorage = UnsafeMutableRawPointer.allocate(
             byteCount: Int(propertySize),
             alignment: MemoryLayout<AudioBufferList>.alignment
@@ -340,6 +343,7 @@ class AudioDeviceManager: ObservableObject {
             return false
         }
 
+        guard propertySize >= MemoryLayout<AudioBufferList>.size else { return false }
         return UnsafeMutableAudioBufferListPointer(bufferList).contains {
             $0.mNumberChannels > 0
         }
@@ -502,12 +506,7 @@ class AudioDeviceManager: ObservableObject {
             guard let self = self else { return }
 
             if self.isRecordingActive {
-                guard let activeDeviceID = self.activeRecordingDeviceID,
-                    !self.isOperationalInputDevice(activeDeviceID)
-                else {
-                    return
-                }
-                self.requestRecordingDeviceChange(reason: .deviceUnavailable)
+                self.reconcileRecordingInput()
                 return
             }
 
@@ -534,7 +533,11 @@ class AudioDeviceManager: ObservableObject {
             guard let self, self.inputMode == .systemDefault else { return }
             self.loadAvailableDevices { [weak self] in
                 guard let self, self.inputMode == .systemDefault else { return }
-                self.notifyDeviceChange()
+                if self.isRecordingActive {
+                    self.reconcileRecordingInput()
+                } else {
+                    self.notifyDeviceChange()
+                }
             }
         }
         let status = AudioObjectAddPropertyListenerBlock(
@@ -656,8 +659,8 @@ class AudioDeviceManager: ObservableObject {
         guard deviceID != 0 else { return nil }
 
         var address = createPropertyAddress(selector: selector, scope: scope)
-        var propertySize = UInt32(MemoryLayout<CFString>.size)
-        var property = "" as CFString
+        var property: Unmanaged<CFString>?
+        var propertySize = UInt32(MemoryLayout.size(ofValue: property))
 
         let status = AudioObjectGetPropertyData(
             deviceID,
@@ -675,7 +678,7 @@ class AudioDeviceManager: ObservableObject {
             return nil
         }
 
-        return property
+        return property?.takeRetainedValue()
     }
 
     func getUInt32DeviceProperty(
@@ -703,8 +706,9 @@ class AudioDeviceManager: ObservableObject {
 
     func isBluetoothDevice(_ deviceID: AudioDeviceID) -> Bool {
         let transport: UInt32
-        if let cached = deviceClassificationCache.withLock({ $0[deviceID]?.transportType }) {
-            transport = cached
+        let uid = availableDevices.first { $0.id == deviceID }?.uid
+        if let cached = deviceClassificationCache.withLock({ $0[deviceID] }), cached.uid == uid {
+            transport = cached.transportType
         } else {
             transport = getUInt32DeviceProperty(
                 deviceID: deviceID,
@@ -718,17 +722,17 @@ class AudioDeviceManager: ObservableObject {
     /// The MacBook's internal microphone is physically disconnected when the lid closes.
     /// A headset-jack microphone also uses the built-in codec, so transport alone cannot identify lid-dependent inputs.
     func isInternalMicrophone(_ deviceID: AudioDeviceID) -> Bool {
-        if let cached = deviceClassificationCache.withLock({ $0[deviceID]?.isInternalMicrophone }) {
-            return cached
+        let uid = availableDevices.first(where: { $0.id == deviceID })?.uid ?? getDeviceUID(deviceID: deviceID)
+        if let cached = deviceClassificationCache.withLock({ $0[deviceID] }), cached.uid == uid {
+            return cached.isInternalMicrophone
         }
         let transport = getUInt32DeviceProperty(
             deviceID: deviceID,
             selector: kAudioDevicePropertyTransportType
         ) ?? 0
-        let uid = availableDevices.first(where: { $0.id == deviceID })?.uid ?? getDeviceUID(deviceID: deviceID)
         let isInternal = computeIsInternalMicrophone(deviceID: deviceID, uid: uid, transportType: transport)
         deviceClassificationCache.withLock {
-            $0[deviceID] = DeviceClassification(isInternalMicrophone: isInternal, transportType: transport)
+            $0[deviceID] = DeviceClassification(uid: uid, isInternalMicrophone: isInternal, transportType: transport)
         }
         return isInternal
     }

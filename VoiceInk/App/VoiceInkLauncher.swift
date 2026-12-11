@@ -4,13 +4,23 @@ import SwiftUI
 
 @main
 enum VoiceInkLauncher {
+    @MainActor static var runningCopies: [NSRunningApplication] {
+        ["com.prakashjoshipax.VoiceInk", "com.prakashjoshipax.VoiceInk.dev"].flatMap {
+            NSRunningApplication.runningApplications(withBundleIdentifier: $0)
+        }
+    }
+
     @MainActor static func main() {
         #if DEBUG
         let environment = ProcessInfo.processInfo.environment
-        if ["XCTestBundlePath", "XCTestConfigurationFilePath"].contains(where: { environment[$0]?.contains("VoiceInkTests") == true }) {
-            BackupTestHost.main()
+        if environment["VOICEINK_UNIT_TEST_HOST"] == "1" ||
+            ["XCTestBundlePath", "XCTestConfigurationFilePath"].contains(where: { environment[$0]?.contains("VoiceInkTests") == true }) {
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            UnitTestHost.main()
             return
         }
+        // Only an explicit UI test can start the interactive application in this host.
+        guard environment["VOICEINK_UI_TEST_HOST"] == "1" else { return }
         #endif
         let restore = FullBackupRestore(locations: .current, settings: .current)
         let lock: FileHandle?
@@ -19,9 +29,7 @@ enum VoiceInkLauncher {
             (lock, exclusive) = try restore.lockForLaunch()
             if exclusive, try restore.hasPendingRestore() {
                 // Older releases share the same databases and predate the session lock.
-                let ids = ["com.prakashjoshipax.VoiceInk", "com.prakashjoshipax.VoiceInk.dev"]
-                let anotherCopy = ids.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
-                    .contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+                let anotherCopy = runningCopies.contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
                 if anotherCopy {
                     _ = alert(backupText("Restore full backup"), backupText("Quit the other copy of VoiceInk, then reopen this one to restore."))
                     return
@@ -64,9 +72,9 @@ enum VoiceInkLauncher {
 }
 
 #if DEBUG
-// Hosted unit tests build their own isolated stores. Opening the user's production
-// stores or running pending migrations in the test process would touch unrelated data.
-private struct BackupTestHost: App {
+// Hosted unit tests supply their own stores and do not install global shortcuts
+// or start the permission checks used by the interactive application.
+private struct UnitTestHost: App {
     var body: some Scene { Settings { EmptyView() } }
 }
 #endif

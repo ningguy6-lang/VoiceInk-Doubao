@@ -14,11 +14,12 @@ enum TranscriptionRealtimeSupport {
             return true
         }
 
-        if model.provider == .doubao, model.name == DoubaoProvider.seedASRStreamingModelName {
-            return true
-        }
+        return !supportsFileTranscription(for: model)
+    }
 
-        return CloudProviderRegistry.provider(for: model.provider)?.isStreamingOnly ?? false
+    static func supportsFileTranscription(for model: any TranscriptionModel) -> Bool {
+        if model.provider == .doubao, model.name == DoubaoProvider.seedASRStreamingModelName { return false }
+        return CloudProviderRegistry.provider(for: model.provider)?.isStreamingOnly != true
     }
 
     static func isEnabled(for model: any TranscriptionModel, modeValue: Bool? = nil) -> Bool {

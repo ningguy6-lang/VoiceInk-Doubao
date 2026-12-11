@@ -577,16 +577,19 @@ class TranscriptionPipeline {
         let requestContext = configuration.requestContext.withVocabulary(vocabulary)
         let registry = serviceRegistry
 
-        async let leadingTranscript: String = {
-            guard let leadingURL = segments.leadingURL else { return "" }
-            return try await registry.transcribe(audioURL: leadingURL, model: model, context: requestContext)
-        }()
+        @MainActor func transcribe(_ url: URL?) async throws -> String {
+            guard let url else { return "" }
+            return try await registry.transcribe(audioURL: url, model: model, context: requestContext)
+        }
 
-        async let trailingTranscript: String = {
-            guard let trailingURL = segments.trailingURL else { return "" }
-            return try await registry.transcribe(audioURL: trailingURL, model: model, context: requestContext)
-        }()
-
+        if model.provider == .fluidAudio, FluidAudioModelManager.isNemotronModel(named: model.name) {
+            // Both slices use one stateful decoder whose file entry point calls reset() and finish().
+            let leading = try await transcribe(segments.leadingURL)
+            let trailing = try await transcribe(segments.trailingURL)
+            return (leading, trailing)
+        }
+        async let leadingTranscript = transcribe(segments.leadingURL)
+        async let trailingTranscript = transcribe(segments.trailingURL)
         return try await (leadingTranscript, trailingTranscript)
     }
 

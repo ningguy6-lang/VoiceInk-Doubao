@@ -172,6 +172,7 @@ struct NotchRecorderView<S: RecorderStateProvider & ObservableObject>: View {
                 } else {
                     RecorderRecordButton(
                         recordingState: stateProvider.recordingState,
+                        isConnectingBluetooth: recorder.isConnectingBluetoothDevice,
                         action: onRecordButtonTapped
                     )
                 }
@@ -190,7 +191,8 @@ struct NotchRecorderView<S: RecorderStateProvider & ObservableObject>: View {
                     currentState: stateProvider.recordingState,
                     audioMeterProvider: recorder.audioMeterSnapshot,
                     menuBarHeight: notchHeight,
-                    accentColor: stateProvider.isRecordingInstructionSegment ? .orange : .white
+                    accentColor: stateProvider.isRecordingInstructionSegment ? .orange : .white,
+                    isConnectingBluetooth: recorder.isConnectingBluetoothDevice
                 )
             }
             .padding(.trailing, sideEdgePadding)

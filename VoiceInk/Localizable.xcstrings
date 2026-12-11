@@ -26751,6 +26751,34 @@
         }
       }
     },
+    "Recording paused. Capture will resume when a microphone is available." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufnahme pausiert. Sie wird fortgesetzt, sobald ein Mikrofon verfügbar ist."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrement en pause. Il reprendra dès qu’un microphone sera disponible."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "録音を一時停止しました。マイクが使用可能になると録音を再開します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录音已暂停。麦克风可用后会自动继续录音。"
+          }
+        }
+      }
+    },
     "Recording Sounds" : {
       "localizations" : {
         "de" : {
@@ -33266,6 +33294,34 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "设置导入操作已取消。"
+          }
+        }
+      }
+    },
+    "The streaming service could not confirm the full recording." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Streamingdienst konnte den Empfang der vollständigen Aufnahme nicht bestätigen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le service de transcription en direct n’a pas pu confirmer la réception de l’enregistrement complet."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ストリーミングサービスで録音全体の受信を確認できませんでした。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实时转写服务未能确认已收到完整录音。"
           }
         }
       }
