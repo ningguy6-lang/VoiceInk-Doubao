@@ -74,7 +74,7 @@ enum NativeAppleSpeechAssetManager {
                 }
 
                 logger.error(
-                    "Apple Speech asset download failed for '\(localeIdentifier, privacy: .public)': \(error, privacy: .public)."
+                    "Apple Speech asset download failed for '\(localeIdentifier, privacy: .public)': \(error, privacy: .private)."
                 )
                 return .failed(error.localizedDescription)
             }
@@ -226,7 +226,7 @@ enum NativeAppleSpeechAssetManager {
                 }
 
                 logger.warning(
-                    "Apple Speech asset reservation failed for '\(context.localeIdentifier, privacy: .public)': \(error, privacy: .public). Continuing with the installed language assets."
+                    "Apple Speech asset reservation failed for '\(context.localeIdentifier, privacy: .public)': \(error, privacy: .private). Continuing with the installed language assets."
                 )
                 return true
             }

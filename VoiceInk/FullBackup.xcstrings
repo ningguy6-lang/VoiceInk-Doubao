@@ -60,13 +60,13 @@
         }
       }
     },
-    "Anyone who can read this ZIP can read your API keys, transcripts and recordings.": {
+    "Plain ZIP includes readable transcripts and recordings. Provider keys are omitted and local keys are kept on restore.": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "能读取此 ZIP 的人也能读取其中的 API 密钥、转写文本和录音。"
+            "value": "普通 ZIP 中的转写文本和录音可直接读取。ZIP 不含服务商密钥，恢复时保留本机密钥。"
           }
         }
       }

@@ -7,7 +7,7 @@ final class NotificationManager {
 
     private var notificationWindow: NSPanel?
     private var dismissTimer: Timer?
-    private var notificationID: UUID?
+    private(set) var notificationID: UUID?
 
     private init() {}
 
@@ -16,6 +16,7 @@ final class NotificationManager {
         type: AppNotificationView.NotificationType,
         duration: TimeInterval = 3.0,
         onTap: (() -> Void)? = nil,
+        dismissButtonTitle: String? = nil,
         actionButton: (label: String, action: () -> Void)? = nil
     ) {
         dismissTimer?.invalidate()
@@ -43,6 +44,7 @@ final class NotificationManager {
                 }
             },
             onTap: onTap,
+            dismissButtonTitle: dismissButtonTitle,
             actionButton: actionButton
         )
         let hostingController = NSHostingController(rootView: notificationView)
@@ -123,7 +125,7 @@ final class NotificationManager {
             })
     }
 
-    private func dismissNotification(ifCurrent notificationID: UUID) {
+    func dismissNotification(ifCurrent notificationID: UUID) {
         guard self.notificationID == notificationID else { return }
         dismissNotification()
     }

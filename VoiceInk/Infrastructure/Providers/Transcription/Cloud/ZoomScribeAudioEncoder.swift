@@ -27,7 +27,7 @@ enum ZoomScribeAudioEncoder {
             return try Data(contentsOf: outputURL)
         } catch {
             logger.error(
-                "Zoom Scribe transcode failed: \(error.localizedDescription, privacy: .public) (input extension: \(extensionName, privacy: .public), bytes: \(audioData.count, privacy: .public))"
+                "Zoom Scribe transcode failed: \(error.localizedDescription, privacy: .private) (input extension: \(extensionName, privacy: .public), bytes: \(audioData.count, privacy: .public))"
             )
             throw LLMKitError.encodingError
         }
@@ -81,7 +81,7 @@ enum ZoomScribeAudioEncoder {
             }
             guard status != .error, conversionError == nil else {
                 logger.error(
-                    "Zoom Scribe conversion failed (status: \(String(describing: status), privacy: .public), error: \(conversionError?.localizedDescription ?? "none", privacy: .public))"
+                    "Zoom Scribe conversion failed (status: \(String(describing: status), privacy: .public), error: \(conversionError?.localizedDescription ?? "none", privacy: .private))"
                 )
                 throw LLMKitError.encodingError
             }
@@ -98,7 +98,7 @@ enum ZoomScribeAudioEncoder {
         }
         guard conversionError == nil else {
             logger.error(
-                "Zoom Scribe tail flush failed (error: \(conversionError?.localizedDescription ?? "none", privacy: .public))"
+                "Zoom Scribe tail flush failed (error: \(conversionError?.localizedDescription ?? "none", privacy: .private))"
             )
             throw LLMKitError.encodingError
         }

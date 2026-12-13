@@ -68,7 +68,7 @@ class CustomCloudModelManager: ObservableObject {
         do {
             customModels = try JSONDecoder().decode([CustomCloudModel].self, from: data)
         } catch {
-            logger.error("Failed to decode custom models: \(error, privacy: .public)")
+            logger.error("Failed to decode custom models: \(error, privacy: .private)")
             customModels = []
         }
     }
@@ -78,7 +78,7 @@ class CustomCloudModelManager: ObservableObject {
             let data = try JSONEncoder().encode(customModels)
             userDefaults.set(data, forKey: customModelsKey)
         } catch {
-            logger.error("Failed to encode custom models: \(error, privacy: .public)")
+            logger.error("Failed to encode custom models: \(error, privacy: .private)")
         }
     }
 

@@ -91,7 +91,7 @@ struct DeepSeekProvider: CloudProvider {
         guard (200...299).contains(httpResponse.statusCode) else {
             let detail = Self.extractErrorMessage(from: data, statusCode: httpResponse.statusCode)
             Self.logger.error(
-                "DeepSeek ASR failed http=\(httpResponse.statusCode, privacy: .public) detail=\(detail, privacy: .public)"
+                "DeepSeek ASR failed http=\(httpResponse.statusCode, privacy: .public) detail=\(detail, privacy: .private)"
             )
             throw CloudTranscriptionError.apiRequestFailed(statusCode: httpResponse.statusCode, message: detail)
         }
@@ -105,7 +105,7 @@ struct DeepSeekProvider: CloudProvider {
 
         let transcript = decoded.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         Self.logger.notice(
-            "DeepSeek ASR success http=\(httpResponse.statusCode, privacy: .public) durationMs=\(decoded.durationMS ?? -1, privacy: .public) chars=\(transcript.count, privacy: .public) requestId=\(decoded.requestID ?? "none", privacy: .public)"
+            "DeepSeek ASR success http=\(httpResponse.statusCode, privacy: .public) durationMs=\(decoded.durationMS ?? -1, privacy: .public) chars=\(transcript.count, privacy: .public) requestId=\(decoded.requestID ?? "none", privacy: .private)"
         )
         return transcript
     }

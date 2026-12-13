@@ -296,6 +296,8 @@ struct ProgressAnimation: View {
 
 struct RecorderModeButton: View {
     @ObservedObject private var modeManager = ModeManager.shared
+    let selection: RecordingModeSelection
+    let switchMode: ((UUID) -> Void)?
     let buttonSize: CGFloat
     let padding: EdgeInsets
     let showsModeName: Bool
@@ -305,18 +307,27 @@ struct RecorderModeButton: View {
     @State private var isHoveringPopover: Bool = false
     @State private var dismissWorkItem: DispatchWorkItem?
 
-    init(
+    init<S: RecorderStateProvider>(
+        stateProvider: S,
         buttonSize: CGFloat = 28,
         padding: EdgeInsets = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 7),
         showsModeName: Bool = false
     ) {
+        selection = stateProvider.recordingModeSelection
+        if stateProvider.canSwitchModeDuringRecording {
+            switchMode = { [weak stateProvider] id in
+                stateProvider?.switchActiveModeDuringRecording(to: id)
+            }
+        } else {
+            switchMode = nil
+        }
         self.buttonSize = buttonSize
         self.padding = padding
         self.showsModeName = showsModeName
     }
 
     private var activeConfig: ModeConfig? {
-        modeManager.currentEffectiveConfiguration
+        selection.selected(in: modeManager.configurations) ?? modeManager.currentEffectiveConfiguration
     }
 
     private var workflowDotColor: Color {
@@ -390,17 +401,32 @@ struct RecorderModeButton: View {
             }
         }
         .padding(padding)
-        .help(activeConfig.map { "当前模式：\($0.name)（点击或悬停切换）" } ?? "选择模式")
+        .disabled(switchMode == nil)
+        .help(switchMode == nil ? "录音时可临时切换模式" : "切换本次录音的处理方式")
+        .accessibilityLabel("本次录音模式")
+        .accessibilityValue(activeConfig?.name ?? "未设置")
+        .onChange(of: switchMode != nil) { _, available in
+            if !available {
+                dismissWorkItem?.cancel()
+                isPopoverPresented = false
+                isHoveringButton = false
+                isHoveringPopover = false
+            }
+        }
         .onHover {
+            guard switchMode != nil else { return }
             isHoveringButton = $0
             syncPopoverVisibility()
         }
         .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
-            ModePopover()
-                .onHover {
-                    isHoveringPopover = $0
-                    syncPopoverVisibility()
-                }
+            ModePopover(selectedModeId: activeConfig?.id, forRecording: true) { mode in
+                switchMode?(mode.id)
+                isPopoverPresented = false
+            }
+            .onHover {
+                isHoveringPopover = $0
+                syncPopoverVisibility()
+            }
         }
     }
 

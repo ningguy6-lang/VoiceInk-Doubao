@@ -3,11 +3,13 @@ import SwiftUI
 
 struct AppSidebar: View {
     @Binding var selectedView: ViewType
+    let onSearch: () -> Void
 
     @ObservedObject private var modeManager = ModeManager.shared
+    @EnvironmentObject private var navigation: MainWindowNavigation
     @EnvironmentObject private var recordingShortcutManager: RecordingShortcutManager
     @EnvironmentObject private var enhancementService: AIEnhancementService
-    @State private var isAccessibilityEnabled = AXIsProcessTrusted()
+    @State private var isAccessibilityEnabled = ControlPermission.isGranted
     @State private var shortcutRefreshToken = 0
 
     var body: some View {
@@ -20,10 +22,10 @@ struct AppSidebar: View {
         .frame(maxHeight: .infinity)
         .onAppear {
             ViewType.assertSidebarItemsCoverAllCases()
-            isAccessibilityEnabled = AXIsProcessTrusted()
+            isAccessibilityEnabled = ControlPermission.isGranted
         }
         .onReceive(LifecycleObserver.shared.publisher(for: .applicationDidBecomeActive)) { _ in
-            isAccessibilityEnabled = AXIsProcessTrusted()
+            isAccessibilityEnabled = ControlPermission.isGranted
         }
         .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { _ in
             shortcutRefreshToken += 1
@@ -32,13 +34,35 @@ struct AppSidebar: View {
 
     private var sidebarContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                sidebarGroup(title: "工作流", items: ViewType.workflowItems)
-                sidebarGroup(title: "能力配置", items: ViewType.capabilityItems)
+            Button(action: onSearch) {
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass")
+                    Text("全局搜索")
+                    Spacer()
+                    Text("⌘ K").font(.caption.monospaced())
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .frame(height: 32)
+                .background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 9))
+                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(AppTheme.Border.card))
+                .contentShape(Rectangle())
             }
-            .padding(.top, 12)
+            .keyboardShortcut("k", modifiers: .command)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
 
-            Spacer(minLength: 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 13) {
+                    sidebarGroup(title: "工作流", items: ViewType.workflowItems)
+                    sidebarGroup(title: "能力配置", items: ViewType.capabilityItems)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollIndicators(.hidden)
+            .padding(.bottom, 8)
 
             VStack(spacing: 8) {
                 if !isAccessibilityEnabled {
@@ -98,13 +122,15 @@ struct AppSidebar: View {
 
     private var liveStatusCard: some View {
         let activeMode = modeManager.currentEffectiveConfiguration
-        let primaryShortcut =
-            recordingShortcutManager.primaryRecordingShortcut == .custom
-            ? ShortcutStore.shortcut(for: .primaryRecording)?.displayString
-            : nil
+        let _ = shortcutRefreshToken
+        let recordingKey = recordingShortcutManager.recordingKey(for: activeMode)
 
         return Button {
-            selectedView = .modes
+            if let activeMode {
+                navigation.openMode(activeMode.id)
+            } else {
+                selectedView = .modes
+            }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -118,8 +144,10 @@ struct AppSidebar: View {
 
                     Spacer(minLength: 4)
 
-                    if let primaryShortcut {
-                        Text(primaryShortcut)
+                    if let recordingKey {
+                        Text(recordingKey.shortcut.displayString)
+                            .lineLimit(1)
+                            .help(recordingKey.gesture.gestureTitle)
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 5)
@@ -176,9 +204,7 @@ struct AppSidebar: View {
 
     private var accessibilityAlertCard: some View {
         Button {
-            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                NSWorkspace.shared.open(url)
-            }
+            ControlPermission.openSettings()
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: "hand.raised.fill")
@@ -186,10 +212,10 @@ struct AppSidebar: View {
                     .foregroundStyle(AppTheme.Status.warningStrong)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("需开启辅助功能权限")
+                    Text(ControlPermission.status == .chosenAppsOnly ? "仅授权了部分应用" : "快捷键与粘贴权限未开启")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text("点击前往系统设置授权")
+                    Text(ControlPermission.settingsName)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
@@ -213,12 +239,14 @@ struct AppSidebar: View {
     }
 }
 
-private extension ViewType {
+extension ViewType {
     var title: String {
         switch self {
+        case .home: return "首页"
+        case .insights: return "使用统计"
         case .modes: return "工作台"
-        case .shortcuts: return "快捷键"
-        case .history: return "历史与统计"
+        case .shortcuts: return "通用快捷键"
+        case .history: return "历史记录"
         case .transcribeAudio: return "音频转写"
         case .models: return "模型中心"
         case .dictionary: return "词典与替换"
@@ -228,9 +256,10 @@ private extension ViewType {
     }
 
     static let workflowItems: [ViewType] = [
+        .home,
         .modes,
-        .shortcuts,
         .history,
+        .insights,
         .transcribeAudio,
     ]
 
@@ -247,12 +276,16 @@ private extension ViewType {
     static func assertSidebarItemsCoverAllCases() {
         #if DEBUG
             let sidebarItems = workflowItems + capabilityItems + systemItems
-            assert(Set(sidebarItems) == Set(allCases) && sidebarItems.count == allCases.count)
+        // Shortcuts is a deep link to the workspace panel.
+        let pages = allCases.filter { $0 != .shortcuts }
+        assert(Set(sidebarItems) == Set(pages) && sidebarItems.count == pages.count)
         #endif
     }
 
     var icon: String {
         switch self {
+        case .home: return "house.fill"
+        case .insights: return "chart.bar.fill"
         case .modes: return "sparkles.square.fill.on.square"
         case .shortcuts: return "command"
         case .history: return "clock.arrow.circlepath"
@@ -264,8 +297,10 @@ private extension ViewType {
         }
     }
 
-    var sidebarIconStyle: SidebarIconStyle {
+    fileprivate var sidebarIconStyle: SidebarIconStyle {
         switch self {
+        case .home: return .init(background: .blue)
+        case .insights: return .init(background: .purple)
         case .modes:
             return .init(background: AppTheme.Sidebar.modes)
         case .shortcuts:
@@ -315,7 +350,7 @@ private struct SidebarItemButton: View {
             .foregroundStyle(isSelected ? selectedForegroundColor : Color.primary)
             .padding(.leading, 8)
             .padding(.trailing, 10)
-            .frame(height: 36)
+            .frame(height: 34)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(rowBackground)
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))

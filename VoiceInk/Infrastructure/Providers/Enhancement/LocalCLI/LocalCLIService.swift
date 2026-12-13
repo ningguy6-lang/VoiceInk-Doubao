@@ -116,128 +116,40 @@ final class LocalCLIService {
         fullPrompt: String,
         timeout: Double
     ) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-                // Preferred PATH is already resolved once and cached; avoid login-shell (.zprofile) overhead per call.
-                process.arguments = ["-c", commandTemplate]
-
+        let usesArgumentPrompt = commandTemplate == LocalCLITemplate.codex.commandTemplate
+            || commandTemplate == LocalCLITemplate.claude.commandTemplate
+        // Local CLI providers can require their existing credential environment.
+        // Never inherit it for scripts or shortcuts.
+        let process = CommandProcess(
+            executable: URL(fileURLWithPath: "/bin/zsh"), arguments: ["-c", commandTemplate],
+            input: usesArgumentPrompt ? nil : fullPrompt,
+            environment: {
                 var environment = ProcessInfo.processInfo.environment
                 environment["PATH"] = ShellCommandEnvironment.preferredPATH(fallback: environment["PATH"])
                 environment["VOICEINK_SYSTEM_PROMPT"] = systemPrompt
                 environment["VOICEINK_USER_PROMPT"] = userPrompt
                 environment["VOICEINK_FULL_PROMPT"] = fullPrompt
-                process.environment = environment
-
-                let usesArgumentPrompt =
-                    commandTemplate == LocalCLITemplate.codex.commandTemplate
-                    || commandTemplate == LocalCLITemplate.claude.commandTemplate
-                let inputPipe = usesArgumentPrompt ? nil : Pipe()
-                let outputPipe = Pipe()
-                let errorPipe = Pipe()
-                process.standardInput = inputPipe ?? FileHandle.nullDevice
-                process.standardOutput = outputPipe
-                process.standardError = errorPipe
-
-                let ioLock = NSLock()
-                var stdoutBuffer = Data()
-                var stderrBuffer = Data()
-
-                outputPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let chunk = handle.availableData
-                    guard !chunk.isEmpty else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    ioLock.lock()
-                    stdoutBuffer.append(chunk)
-                    ioLock.unlock()
-                }
-                errorPipe.fileHandleForReading.readabilityHandler = { handle in
-                    let chunk = handle.availableData
-                    guard !chunk.isEmpty else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    ioLock.lock()
-                    stderrBuffer.append(chunk)
-                    ioLock.unlock()
-                }
-
-                // Register terminationHandler BEFORE process.run() to prevent missed-exit hangs.
-                let semaphore = DispatchSemaphore(value: 0)
-                process.terminationHandler = { _ in
-                    semaphore.signal()
-                }
-
-                do {
-                    try process.run()
-                } catch {
-                    outputPipe.fileHandleForReading.readabilityHandler = nil
-                    errorPipe.fileHandleForReading.readabilityHandler = nil
-                    continuation.resume(throwing: LocalCLIError.executionFailed(error.localizedDescription))
-                    return
-                }
-
-                if let inputPipe {
-                    if let inputData = fullPrompt.data(using: .utf8) {
-                        inputPipe.fileHandleForWriting.write(inputData)
-                    }
-                    try? inputPipe.fileHandleForWriting.close()
-                }
-
-                let waitResult = semaphore.wait(timeout: .now() + timeout)
-                if waitResult == .timedOut {
-                    if process.isRunning {
-                        process.terminate()
-                        _ = semaphore.wait(timeout: .now() + 2)
-                    }
-                    outputPipe.fileHandleForReading.readabilityHandler = nil
-                    errorPipe.fileHandleForReading.readabilityHandler = nil
-                    continuation.resume(throwing: LocalCLIError.timeout(seconds: timeout))
-                    return
-                }
-
-                outputPipe.fileHandleForReading.readabilityHandler = nil
-                errorPipe.fileHandleForReading.readabilityHandler = nil
-                let remainingStdout = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let remainingStderr = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                ioLock.lock()
-                stdoutBuffer.append(remainingStdout)
-                stderrBuffer.append(remainingStderr)
-                let stdoutData = stdoutBuffer
-                let stderrData = stderrBuffer
-                ioLock.unlock()
-
-                let stdout = Self.cleanOutput(String(data: stdoutData, encoding: .utf8) ?? "")
-                let stderr = Self.cleanOutput(String(data: stderrData, encoding: .utf8) ?? "")
-
-                if process.terminationStatus != 0 {
-                    let looksLikeCommandNotFound =
-                        process.terminationStatus == 127 || stderr.lowercased().contains("command not found")
-                    if looksLikeCommandNotFound {
-                        continuation.resume(
-                            throwing: LocalCLIError.commandNotFound(stderr.isEmpty ? commandTemplate : stderr))
-                    } else {
-                        continuation.resume(
-                            throwing: LocalCLIError.nonZeroExit(status: Int(process.terminationStatus), stderr: stderr))
-                    }
-                    return
-                }
-
-                guard !stdout.isEmpty else {
-                    continuation.resume(throwing: LocalCLIError.emptyOutput)
-                    return
-                }
-
-                continuation.resume(returning: stdout)
+                return environment
             }
+        )
+        let result: CustomCommandDeliveryResult
+        do {
+            result = try await process.run(timeout: timeout)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch CustomCommandDeliveryError.timeout {
+            throw LocalCLIError.timeout(seconds: timeout)
+        } catch CustomCommandDeliveryError.nonZeroExit(let status, let stderr) {
+            if status == 127 || stderr.lowercased().contains("command not found") {
+                throw LocalCLIError.commandNotFound("请检查命令路径。")
+            }
+            throw LocalCLIError.nonZeroExit(status: Int(status), stderr: "")
+        } catch {
+            throw LocalCLIError.executionFailed(error.localizedDescription)
         }
-    }
-
-    private static func cleanOutput(_ value: String) -> String {
-        value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw LocalCLIError.emptyOutput }
+        return text
     }
 }
 

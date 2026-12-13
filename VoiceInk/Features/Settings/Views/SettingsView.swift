@@ -2,7 +2,7 @@ import Cocoa
 import SwiftData
 import SwiftUI
 
-private enum SettingsTab: String, CaseIterable, Identifiable {
+enum SettingsTab: String, CaseIterable, Identifiable {
     case pasting
     case interface
     case general
@@ -44,10 +44,9 @@ struct SettingsView: View {
     @ObservedObject private var playbackController = PlaybackController.shared
 
     @AppStorage(OnboardingSettings.completedV2Key) private var hasCompletedOnboardingV2 = true
-    @AppStorage("restoreClipboardAfterPaste") private var restoreClipboardAfterPaste = true
-    @AppStorage("clipboardRestoreDelay") private var clipboardRestoreDelay = 2.0
+    @AppStorage("keepFailedPaste") private var keepFailedPaste = true
     @AppStorage(SmartPunctuation.settingsKey) private var smartPunctuationEnabled = false
-    @AppStorage(PasteMethod.userDefaultsKey) private var pasteMethodRawValue = PasteMethod.standard.rawValue
+    @AppStorage(PasteMethod.userDefaultsKey) private var pasteMethodRawValue = PasteMethod.directTyping.rawValue
     @AppStorage(AppAppearancePreference.userDefaultsKey) private var appAppearancePreference = AppAppearancePreference
         .system
     @AppStorage(AppLanguagePreference.userDefaultsKey) private var appLanguagePreference = AppLanguagePreference
@@ -60,8 +59,10 @@ struct SettingsView: View {
     @State private var showResetOnboardingAlert = false
     @State private var showLanguageRestartAlert = false
     @State private var isImportingSettings = false
+    #if LOCAL_BUILD
+    @AppStorage(KeychainService.setupPreference) private var enableProtectionAtLaunch = false
+    #endif
     @State private var showFullBackup = false
-    @State private var isRestoreClipboardExpanded = false
     @State private var isSystemInfoCopied = false
 
     var body: some View {
@@ -85,6 +86,11 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
+        }
+        .onChange(of: mainWindowNavigation.searchDestination, initial: true) { _, target in
+            guard case .settings(let tab) = target else { return }
+            selectedTab = tab
+            mainWindowNavigation.searchDestination = nil
         }
         .sheet(isPresented: $showFullBackup) {
             FullBackupView {
@@ -131,7 +137,7 @@ struct SettingsView: View {
             Button {
                 mainWindowNavigation.navigate(to: .shortcuts)
             } label: {
-                Label("快捷键已整合至「快捷键」", systemImage: "command")
+                Label("通用快捷键", systemImage: "command")
                     .font(.system(size: 11.5, weight: .medium))
             }
             .buttonStyle(.bordered)
@@ -177,34 +183,25 @@ struct SettingsView: View {
 
     private var pastingSection: some View {
         Section {
-            Picker(selection: $finishAndSendKey) {
-                ForEach(FinishAndSendKey.allCases, id: \.self) { key in
-                    Text(key.displayName).tag(key.rawValue)
+            Button { mainWindowNavigation.openShortcuts(.inSession) } label: {
+                HStack {
+                    Text("回车结束并发送")
+                    Spacer()
+                    let key = FinishAndSendKey(rawValue: finishAndSendKey) ?? .none
+                    Text(key == .none ? "关闭" : key.displayName).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Text("录音按回车自动发送")
-                    InfoTip("录音过程中直接按下 Return，停止录音并粘贴结果后会自动再按下此处选择的发送按键。选「None」关闭。")
-                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("在工作台的「通用快捷键」中设置录音时的回车操作")
 
-            ExpandableSettingsRow(
-                isExpanded: $isRestoreClipboardExpanded,
-                isEnabled: $restoreClipboardAfterPaste,
-                label: "粘贴后恢复原剪贴板内容",
-                infoMessage: "默认与 AppleScript 粘贴会临时占用剪贴板；开启后将在指定延迟后恢复你原有的剪贴板内容。"
-            ) {
-                Picker("恢复延迟", selection: $clipboardRestoreDelay) {
-                    Text("250ms").tag(0.25)
-                    Text("500ms").tag(0.5)
-                    Text("1s").tag(1.0)
-                    Text("2s").tag(2.0)
-                    Text("3s").tag(3.0)
-                    Text("4s").tag(4.0)
-                    Text("5s").tag(5.0)
+            Toggle(isOn: $keepFailedPaste) {
+                HStack(spacing: 4) {
+                    Text("输入失败时将转写结果复制到剪贴板")
+                    InfoTip("正常键入不读写剪贴板。确认无法输入时，用本次转写文字替换本机剪贴板内容，方便手动粘贴。其他本机应用可能读取这些文字。")
                 }
             }
-            .disabled(!(PasteMethod(rawValue: pasteMethodRawValue)?.usesClipboard ?? true))
 
             Toggle(isOn: $smartPunctuationEnabled) {
                 HStack(spacing: 4) {
@@ -220,13 +217,13 @@ struct SettingsView: View {
             } label: {
                 HStack(spacing: 4) {
                     Text("文本输入方式")
-                    InfoTip("默认使用 ⌘V 粘贴；AppleScript 为备用粘贴方案；直接键入不修改剪贴板但部分应用可能不支持；远程桌面键入适合虚拟机/远程桌面。")
+                    InfoTip("默认直接键入文字。远程桌面键入模拟实体按键，适用于键盘布局相同的远程桌面或虚拟机。两种方式都不读取剪贴板。")
                 }
             }
             .pickerStyle(.menu)
             .onChange(of: pasteMethodRawValue) { _, newValue in
                 guard let method = PasteMethod(rawValue: newValue) else {
-                    pasteMethodRawValue = PasteMethod.standard.rawValue
+                    pasteMethodRawValue = PasteMethod.directTyping.rawValue
                     return
                 }
                 PasteMethod.setCurrent(method)
@@ -321,6 +318,19 @@ struct SettingsView: View {
 
     private var backupSection: some View {
         Section {
+            #if LOCAL_BUILD
+            if KeychainService.shared.isProtected {
+                LabeledContent("本机 API 密钥") {
+                    Label("1Password 已解锁", systemImage: "lock.open.fill").foregroundStyle(.secondary)
+                }
+                Text("本机凭据已加密。下次启动时重新授权，录音时无需重复验证。请保留 1Password 中的「VoiceInk 主密钥」。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Toggle("下次启动时用 1Password 加密本机凭据", isOn: $enableProtectionAtLaunch)
+                Text("需要 1Password 和官方 CLI。首次启用会在你的默认私人保险库里创建专用主密钥。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            #endif
             LabeledContent("完整备份与迁移") {
                 Button("备份或恢复…") { showFullBackup = true }
             }

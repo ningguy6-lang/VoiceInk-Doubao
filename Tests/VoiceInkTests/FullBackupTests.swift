@@ -87,7 +87,7 @@ struct FullBackupTests {
         let sealed = f.root.appendingPathComponent("backup.vibak")
         try BackupEncryption.current.encrypt(zip, to: sealed, password: pass)
         let server = try await TestWebDAV.start(in: f.root)
-        defer { server.process.terminate(); server.process.waitUntilExit() }
+        defer { server.stop() }
         let dav = try WebDAVBackupClient(address: server.address, username: "test", password: "fixture")
         defer { dav.close() }
         let plainName = WebDAVBackupClient.name(encrypted: false)
@@ -199,8 +199,16 @@ struct FullBackupTests {
         let f = try Fixture()
         let archive = try f.archive()
         var data = try Data(contentsOf: archive)
-        let range = try #require(data.range(of: Data("audio bytes".utf8)))
-        data[range.lowerBound] ^= 1
+        // Flip a byte in the actual compressed payload. ditto stores a second
+        // CRC in a trailing data descriptor, independent of the directory CRC.
+        let name = try #require(data.range(of: Data(("app/Recordings/" + f.recording).utf8)))
+        let header = name.lowerBound - 30
+        guard header >= 0, data[header..<(header + 4)] == Data([0x50, 0x4b, 0x03, 0x04]) else {
+            Issue.record("Missing local file header")
+            return
+        }
+        let extra = Int(data[header + 28]) + 256 * Int(data[header + 29])
+        data[name.upperBound + extra + 1] ^= 1
         try data.write(to: archive)
         #expect(throws: FullBackupError.self) { try f.store.review(archive, password: "") }
         #expect(!f.store.isPending)
@@ -237,6 +245,21 @@ struct FullBackupTests {
         #expect(try String(contentsOf: original, encoding: .utf8) == "keep")
     }
 
+    @Test @MainActor func plainNativeArchiveOmitsKeysAndPreservesDestinationCredentials() async throws {
+        let f = try Fixture()
+        _ = try f.archive()
+        let source = FullBackupRestore(locations: f.oldDevice, settings: .init(capture: { f.saved }, replace: { _ in }))
+        let archive = f.root.appendingPathComponent("portable.zip")
+        let model = FullBackupPanelModel(restore: source)
+        try await model.create(.local(archive), password: nil, saveChanges: {})
+        let review = try f.store.review(archive, password: "")
+        #expect(review.preservesCredentials && review.credentialCount == 0)
+        try f.store.schedule(review)
+        _ = try f.store.applyAtLaunch()
+        #expect(f.state.credentials == f.original.credentials)
+        #expect(f.state.preferences == f.saved.preferences)
+    }
+
     @Test func localBackupCannotGrowInsideItsOwnDataOrStaging() throws {
         let f = try Fixture()
         _ = try f.archive()
@@ -267,7 +290,7 @@ struct FullBackupTests {
         let f = try Fixture()
         _ = try f.archive()
         let server = try await TestWebDAV.start(in: f.root, fault: "offline")
-        defer { server.process.terminate(); server.process.waitUntilExit() }
+        defer { server.stop() }
         let login = BackupServerLogin(address: server.address, username: "test", password: "fixture")
         let store = FullBackupRestore(locations: f.oldDevice, settings: FullBackupSettings(capture: { f.saved }, replace: { _ in }))
         let first = FullBackupPanelModel(restore: store)
@@ -299,7 +322,7 @@ struct FullBackupTests {
             let f = try Fixture()
             let file = try f.archive()
             let server = try await TestWebDAV.start(in: f.root, fault: fault)
-            defer { server.process.terminate(); server.process.waitUntilExit() }
+            defer { server.stop() }
             let client = try WebDAVBackupClient(address: server.address, username: "test", password: "fixture")
             defer { client.close() }
             let queue = WebDAVUploadStore(locations: f.device)
@@ -369,7 +392,7 @@ struct FullBackupTests {
     @Test func largeTransfersReportBytesBeforeCompletion() async throws {
         let f = try Fixture()
         let server = try await TestWebDAV.start(in: f.root, fault: "slow")
-        defer { server.process.terminate(); server.process.waitUntilExit() }
+        defer { server.stop() }
         let data = Data(repeating: 0x76, count: 12 << 20)
         let file = f.root.appendingPathComponent("large")
         try data.write(to: file)
@@ -433,8 +456,18 @@ struct FullBackupTests {
 /// Small loopback DAV collection for real URLSession upload/download tasks. Xcode's
 /// Python is used only by tests, and no user credentials or external servers are used.
 private struct TestWebDAV {
-    let process: Process
+    private let process: Process
+    private let exited: DispatchSemaphore
     let address: String
+
+    // waitUntilExit can stall on a cooperative worker even after the child is gone.
+    // Install the handler before launch and bound cleanup, including failed starts.
+    func stop() {
+        if process.isRunning { process.terminate() }
+        if exited.wait(timeout: .now() + 5) == .timedOut {
+            Issue.record("Local WebDAV test server did not exit in time")
+        }
+    }
 
     static func start(in directory: URL, fault: String = "none") async throws -> Self {
         let endpoint = directory.appendingPathComponent("port")
@@ -497,18 +530,20 @@ httpd = http.server.HTTPServer(('127.0.0.1', 0), DAV)
 pathlib.Path(sys.argv[1]).write_text(str(httpd.server_port))
 httpd.serve_forever()
 """#, endpoint.path, fault, directory.appendingPathComponent("recovered").path]
+        let exited = DispatchSemaphore(value: 0)
+        server.terminationHandler = { _ in exited.signal() }
         try server.run()
         do {
             for _ in 0..<150 {
                 if let raw = try? String(contentsOf: endpoint, encoding: .utf8), let port = Int(raw) {
-                    return Self(process: server, address: "http://127.0.0.1:\(port)/备份")
+                    return Self(process: server, exited: exited, address: "http://127.0.0.1:\(port)/备份")
                 }
                 guard server.isRunning else { break }
                 try await Task.sleep(nanoseconds: 50_000_000)
             }
             throw URLError(.cannotConnectToHost)
         } catch {
-            if server.isRunning { server.terminate(); server.waitUntilExit() }
+            Self(process: server, exited: exited, address: "").stop()
             throw error
         }
     }

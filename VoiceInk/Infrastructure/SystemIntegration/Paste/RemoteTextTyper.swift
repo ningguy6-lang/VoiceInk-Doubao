@@ -22,8 +22,8 @@ enum RemoteTextTyper {
     // Matches the pacing used by the remote typing implementation in PR #701.
     private static let interKeyDelayNanoseconds: UInt64 = 5_000_000
 
-    static func type(_ text: String, sendKey: FinishAndSendKey) async -> Result {
-        guard !Task.isCancelled, AXIsProcessTrusted(),
+    static func type(_ text: String, sendKey: FinishAndSendKey, isTargetCurrent: @MainActor () async -> Bool) async -> Result {
+        guard !Task.isCancelled, ControlPermission.isGranted,
             let source = CGEventSource(stateID: .privateState),
             let map = keyboardMap()
         else { return .notPosted }
@@ -33,7 +33,7 @@ enum RemoteTextTyper {
 
         var postedKeys = 0
         for key in keys {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, await isTargetCurrent(),
                 let down = CGEvent(keyboardEventSource: source, virtualKey: key.code, keyDown: true),
                 let up = CGEvent(keyboardEventSource: source, virtualKey: key.code, keyDown: false)
             else { return postedKeys == 0 ? .notPosted : .partiallyPosted }
@@ -72,13 +72,13 @@ enum RemoteTextTyper {
 
     /// Returns the physical-key-compatible form without posting input events.
     /// Prefer exact layout characters; approximate common dictation typography
-    /// and Latin accents, and skip characters with no physical-key equivalent.
+    /// and Latin accents. Reject the entire input if any character cannot be typed.
     static func textForTyping(_ text: String) -> String? {
         guard let map = keyboardMap() else { return nil }
         return textForTyping(text, map: map)
     }
 
-    private static func textForTyping(_ text: String, map: [Character: KeyStroke]) -> String {
+    private static func textForTyping(_ text: String, map: [Character: KeyStroke]) -> String? {
         let substitutions: [Character: String] = [
             "’": "'", "‘": "'", "ʼ": "'", "“": "\"", "”": "\"", "„": "\"",
             "—": "-", "–": "-", "−": "-", "‑": "-", "…": "...",
@@ -98,6 +98,8 @@ enum RemoteTextTyper {
             // key or a Unicode payload that a remote viewer may misinterpret.
             if replacement != String(character), replacement.allSatisfy({ map[$0] != nil }) {
                 result += replacement
+            } else {
+                return nil
             }
         }
         return result
@@ -108,7 +110,7 @@ enum RemoteTextTyper {
     ) -> [KeyStroke]? {
         // Prepare the whole transcript using only characters on this layout.
         var keys: [KeyStroke] = []
-        for character in textForTyping(text, map: map) {
+        for character in text {
             switch character {
             case "\n":
                 keys.append(KeyStroke(code: CGKeyCode(kVK_Return), shift: sendKey == .enter))

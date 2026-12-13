@@ -6,6 +6,7 @@ struct AppNotificationView: View {
     let duration: TimeInterval
     let onClose: () -> Void
     let onTap: (() -> Void)?
+    var dismissButtonTitle: String? = nil
     var actionButton: (label: String, action: () -> Void)? = nil
 
     @State private var progress: Double = 1.0
@@ -35,6 +36,19 @@ struct AppNotificationView: View {
         }
     }
 
+    private func notificationButton(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+    }
+
     var body: some View {
         ZStack {
             HStack(alignment: .center, spacing: 12) {
@@ -54,29 +68,24 @@ struct AppNotificationView: View {
 
                 Spacer()
 
+                if let dismissButtonTitle {
+                    notificationButton(dismissButtonTitle, action: onClose)
+                }
                 if let actionButton {
-                    Button(action: {
+                    notificationButton(actionButton.label) {
                         actionButton.action()
                         onClose()
-                    }) {
-                        Text(actionButton.label)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.white.opacity(0.14))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+                if dismissButtonTitle == nil {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundColor(.white.opacity(0.6))
                     }
                     .buttonStyle(PlainButtonStyle())
+                    .frame(width: 16, height: 16)
                 }
-
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(.white.opacity(0.6))
-                }
-                .buttonStyle(PlainButtonStyle())
-                .frame(width: 16, height: 16)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

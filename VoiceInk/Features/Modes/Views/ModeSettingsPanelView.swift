@@ -13,7 +13,7 @@ struct ModeSettingsPanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text("模式优先级排序")
+                Text("调整模式顺序")
                     .font(.headline)
                     .fontWeight(.semibold)
                     .foregroundColor(.primary)
@@ -35,12 +35,9 @@ struct ModeSettingsPanelView: View {
             .overlay(Divider().opacity(0.5), alignment: .bottom)
 
             HStack {
-                Text("拖动调整匹配顺序")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    + Text("（越靠上越优先匹配应用/网站）")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
+                Text("拖动或点箭头调整。位置越靠前，自动匹配时越优先。")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer()
             }
             .padding(.horizontal, contentInset)
@@ -78,9 +75,20 @@ private struct ModeReorderList: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 8) {
-                ForEach(modeManager.configurations) { config in
+                ForEach(Array(modeManager.configurations.enumerated()), id: \.element.id) { index, config in
+                    let activeIndex = modeManager.enabledConfigurations.firstIndex { $0.id == config.id }
                     ModeReorderRow(
                         config: config,
+                        recordingKey: activeIndex.flatMap { ShortcutAction.recordingModeShortcut(at: $0) },
+                        canMoveUp: index > 0,
+                        canMoveDown: index + 1 < modeManager.configurations.count,
+                        move: { upward in
+                            guard let current = modeManager.configurations.firstIndex(where: { $0.id == config.id }),
+                                  modeManager.configurations.indices.contains(current + (upward ? -1 : 1)) else { return }
+                            modeManager.moveConfigurations(
+                                fromOffsets: IndexSet(integer: current), toOffset: upward ? current - 1 : current + 2
+                            )
+                        },
                         isDragged: draggedConfigID == config.id,
                         isTargeted: targetedConfigID == config.id
                     )
@@ -116,6 +124,10 @@ private struct ModeReorderList: View {
 
 private struct ModeReorderRow: View {
     let config: ModeConfig
+    let recordingKey: Shortcut?
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let move: (Bool) -> Void
     let isDragged: Bool
     let isTargeted: Bool
 
@@ -148,13 +160,18 @@ private struct ModeReorderRow: View {
 
             HStack(spacing: 6) {
                 if config.isDefault {
-                    DefaultModeIndicator()
+                    DefaultModeIndicator().fixedSize()
                 }
 
                 if !config.isEnabled {
-                    ModeReorderBadge(title: "Disabled", systemImage: "slash.circle.fill")
+                    ModeReorderBadge(title: "已停用", systemImage: "slash.circle.fill").fixedSize()
+                } else if let recordingKey {
+                    ShortcutVisualization(shortcut: recordingKey, isRecording: false, isCompact: true)
                 }
+                moveButton(upward: true).disabled(!canMoveUp)
+                moveButton(upward: false).disabled(!canMoveDown)
             }
+            .fixedSize(horizontal: true, vertical: false)
 
         }
         .padding(.vertical, 10)
@@ -180,8 +197,16 @@ private struct ModeReorderRow: View {
                 isHovering = hovering
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(config.name)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func moveButton(upward: Bool) -> some View {
+        let title = (upward ? "上移" : "下移") + config.name
+        return Button { move(upward) } label: {
+            Image(systemName: upward ? "chevron.up" : "chevron.down")
+                .frame(width: 24, height: 26).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(title).help(title)
     }
 
     private var rowBackground: Color {

@@ -123,7 +123,10 @@ struct RecordingRouteRecoveryTests {
         defer { try? FileManager.default.removeItem(at: other) }
         try recorder.openRecordingFile(at: other)
         #expect(recorder.recordedDurationSeconds == 0)
-        recorder.stopRecording()
+        let empty = recorder.stopAndSummarize()
+        #expect(empty.isSilentRecording(at: other))
+        #expect(!empty.isSilentRecording(at: url))
+        #expect(!recorder.stopAndSummarize().isSilentRecording(at: other))
     }
 
     @Test func bluetoothLiveSignalGateSuppressesPreSCOZerosAndCapturesFirstLiveFrame() throws {
@@ -176,7 +179,8 @@ struct RecordingRouteRecoveryTests {
 
         // Subsequent silent pauses after live audio are preserved normally for speech/VAD.
         renderBuffer(samples: zeroFrame)
-        recorder.stopRecording()
+        let result = recorder.stopAndSummarize()
+        #expect(!result.isSilentRecording(at: url))
 
         #expect(recorder.recordedDurationSeconds == Double(640) / 16_000)
         let expected = Array(repeating: Int16(8191), count: 320) + Array(repeating: Int16(0), count: 320)
@@ -210,8 +214,52 @@ struct RecordingRouteRecoveryTests {
 
             recorder.processCapturedRenderBuffer(&list, frameCount: 160, inputSampleRate: 16_000)
         }
-        recorder.stopRecording()
+        let result = recorder.stopAndSummarize()
         #expect(recorder.recordedDurationSeconds == Double(160) / 16_000)
+        #expect(result.duration > 0 && result.isSilentRecording(at: url))
+    }
+
+    @Test func digitalSilenceUsesFinalWAVSamplesAcrossRouteChangesAndFinalDrain() throws {
+        let recorder = CoreAudioRecorder()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        func feed(_ samples: [Float], channels: UInt32 = 1, rate: Double = 16_000) {
+            let frames = UInt32(samples.count) / channels
+            recorder.allocateAudioBuffers(maxFrames: frames, channelCount: channels, inputSampleRate: rate)
+            var samples = samples
+            samples.withUnsafeMutableBytes { bytes in
+                var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
+                    mNumberChannels: channels, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
+                recorder.enqueueInputBuffer(&list, frameCount: frames, inputSampleRate: rate)
+            }
+        }
+
+        // Stereo cancellation and levels below a single 16-bit step both write exact zero.
+        try recorder.openRecordingFile(at: url)
+        feed([0.125, -0.125, 0.000001, 0.000001], channels: 2)
+        let silent = recorder.stopAndSummarize()
+        #expect(silent.isSilentRecording(at: url))
+        #expect(silent.duration == 2.0 / 16_000)
+
+        // Stop immediately after queuing the quietest encodable positive/negative sample.
+        // It must survive even if all earlier samples were silent, or the input route changes.
+        for sign: Float in [-1, 1] {
+            try recorder.openRecordingFile(at: url)
+            feed([Float](repeating: 0, count: 4096) + [sign * 0.00004])
+            if sign < 0 {
+                try recorder.switchDevice(to: nil)
+                feed([Float](repeating: 0, count: 480), rate: 48_000)
+            }
+            let finished = recorder.stopAndSummarize()
+            #expect(finished.hasNonzeroSamples && !finished.isSilentRecording(at: url))
+            let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatInt16, interleaved: true)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: UInt32(file.length)))
+            try file.read(into: buffer)
+            let data = try #require(buffer.int16ChannelData?[0])
+            try #require(buffer.frameLength > 4096)
+            #expect(data[4096] == Int16(sign))
+        }
     }
 
     @Test func captureReadinessTrackerHandlesBluetoothWarmupDriftStallAndWiredFastPath() {

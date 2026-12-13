@@ -31,8 +31,8 @@ final class SystemInfoService {
 
             AUDIO SETTINGS:
             Input Mode: \(getAudioInputMode())
-            Current Audio Device: \(getCurrentAudioDevice())
-            Available Audio Devices: \(getAvailableAudioDevices())
+            Audio Device Selected: \(AudioDeviceManager.shared.getCurrentDevice() != 0)
+            Available Audio Devices: \(AudioDeviceManager.shared.availableDevices.count)
 
             HOTKEY SETTINGS:
             Primary Shortcut: \(getPrimaryShortcut())
@@ -51,10 +51,8 @@ final class SystemInfoService {
             Mute Audio While Recording: \(UserDefaults.standard.bool(forKey: "isSystemMuteEnabled"))
             Audio Resumption Delay: \(UserDefaults.standard.double(forKey: "audioResumptionDelay"))s
 
-            CLIPBOARD & PASTE SETTINGS:
-            Restore Clipboard After Paste: \(UserDefaults.standard.bool(forKey: "restoreClipboardAfterPaste"))
-            Clipboard Restore Delay: \(UserDefaults.standard.double(forKey: "clipboardRestoreDelay"))s
-            Paste Method: \(PasteMethod.current().displayName)
+            TEXT INPUT SETTINGS:
+            Input Method: \(PasteMethod.current().displayName)
             Smart Punctuation: \(UserDefaults.standard.bool(forKey: SmartPunctuation.settingsKey))
 
             DATA CLEANUP SETTINGS:
@@ -65,7 +63,6 @@ final class SystemInfoService {
 
             PERMISSIONS:
             Accessibility: \(getAccessibilityStatus())
-            Screen Recording: \(getScreenRecordingStatus())
             Microphone: \(getMicrophoneStatus())
             """
 
@@ -74,9 +71,7 @@ final class SystemInfoService {
 
     func copySystemInfoToClipboard() {
         let info = getSystemInfoString()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(info, forType: .string)
+        ClipboardManager.copyToClipboard(info)
     }
 
     private func getAppVersion() -> String {
@@ -129,23 +124,6 @@ final class SystemInfoService {
         return "System Default"
     }
 
-    private func getCurrentAudioDevice() -> String {
-        let audioManager = AudioDeviceManager.shared
-        let deviceID = audioManager.getCurrentDevice()
-        if deviceID != 0, let deviceName = audioManager.getDeviceName(deviceID: deviceID) {
-            return deviceName
-        }
-        return "Unknown"
-    }
-
-    private func getAvailableAudioDevices() -> String {
-        let devices = AudioDeviceManager.shared.availableDevices
-        if devices.isEmpty {
-            return "None detected"
-        }
-        return devices.map { $0.name }.joined(separator: ", ")
-    }
-
     private func getPrimaryShortcut() -> String {
         shortcutDescription(for: .primaryRecording)
     }
@@ -165,7 +143,7 @@ final class SystemInfoService {
         case .hybrid: modeName = "Hybrid"
         case .doubleTap: modeName = "Double Tap"
         }
-        let shortcut = ShortcutStore.shortcut(for: action)?.displayString ?? "Not configured"
+        let shortcut = ShortcutStore.shortcut(for: action)?.kind.rawValue ?? "Not configured"
         return "\(shortcut) [\(modeName)]"
     }
 
@@ -178,13 +156,12 @@ final class SystemInfoService {
             TranscriptionModelRegistry.model(forSelectionKey: modelName, in: TranscriptionModelRegistry.models)
         }
         let modelDescription = model?.displayName
-            ?? mode.selectedTranscriptionModelName
-            ?? "Not configured"
+            ?? (mode.selectedTranscriptionModelName == nil ? "Not configured" : "Custom")
         let languageDescription = getModeLanguageDescription(for: mode, model: model)
         let enhancementDescription = getModeEnhancementDescription(for: mode)
 
         return """
-            Mode: \(mode.name)
+            Output: \(mode.outputMode.rawValue)
             Transcription Model: \(modelDescription)
             Language: \(languageDescription)
             Enhancement: \(enhancementDescription)
@@ -217,22 +194,17 @@ final class SystemInfoService {
             return "Disabled"
         }
 
-        let configuration = [mode.selectedAIProvider, mode.selectedAIModel]
-            .compactMap { value -> String? in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-
-        return configuration.isEmpty ? "Enabled (Not configured)" : configuration.joined(separator: " — ")
+        return mode.selectedAIProvider == nil ? "Enabled (Not configured)" : "Enabled"
     }
 
     private func getAccessibilityStatus() -> String {
-        return AXIsProcessTrusted() ? "Granted" : "Not Granted"
+        switch ControlPermission.status {
+        case .granted: return "Granted"
+        case .chosenAppsOnly: return "Chosen apps only (needs Override System Protections)"
+        case .notGranted: return "Not Granted"
+        }
     }
 
-    private func getScreenRecordingStatus() -> String {
-        return CGPreflightScreenCaptureAccess() ? "Granted" : "Not Granted"
-    }
 
     private func getMicrophoneStatus() -> String {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {

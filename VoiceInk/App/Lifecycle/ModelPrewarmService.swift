@@ -90,7 +90,7 @@ final class ModelPrewarmService {
             logger.notice("Prewarm completed in \(String(format: "%.2f", duration), privacy: .public)s")
 
         } catch {
-            logger.error("❌ Prewarm failed: \(error, privacy: .public)")
+            logger.error("❌ Prewarm failed: \(error, privacy: .private)")
         }
     }
 

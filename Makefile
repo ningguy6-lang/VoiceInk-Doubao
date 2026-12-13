@@ -13,7 +13,7 @@ LOCAL_XCODEBUILD = xcodebuild -project VoiceInk.xcodeproj -scheme VoiceInk \
 	-destination "platform=macOS,arch=$$(uname -m)" \
 	-clonedSourcePackagesDirPath "$(CURDIR)/.local-build/SourcePackages" \
 	-skipPackageUpdates -skipPackagePluginValidation -skipMacroValidation
-LOCAL_SETTINGS = -xcconfig LocalBuild.xcconfig CODE_SIGN_ENTITLEMENTS="$(CURDIR)/VoiceInk/VoiceInk.local.entitlements"
+LOCAL_SETTINGS = -xcconfig LocalBuild.xcconfig VOICEINK_APP_ENTITLEMENTS="$(CURDIR)/VoiceInk/VoiceInk.local.entitlements"
 UNIT_TESTS = -parallel-testing-enabled NO -only-testing:VoiceInkTests
 
 .PHONY: all clean whisper setup build local local-build local-test pin-signing check healthcheck help dev run

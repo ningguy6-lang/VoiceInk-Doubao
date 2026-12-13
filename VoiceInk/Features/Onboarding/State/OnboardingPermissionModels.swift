@@ -97,7 +97,6 @@ enum OnboardingStage: String, CaseIterable {
 enum OnboardingPermissionKind: String, CaseIterable, Identifiable {
     case microphone
     case accessibility
-    case screenRecording
 
     var id: String { rawValue }
 
@@ -119,15 +118,8 @@ enum OnboardingPermissionKind: String, CaseIterable, Identifiable {
 
         case .accessibility:
             return OnboardingPermissionDescriptor(
-                title: String(localized: "Accessibility"),
-                subtitle: String(localized: "VoiceInk uses Accessibility to type transcriptions directly into any app.")
-            )
-
-        case .screenRecording:
-            return OnboardingPermissionDescriptor(
-                title: String(localized: "Screen Recording"),
-                subtitle: String(
-                    localized: "VoiceInk reads visible screen content to improve the accuracy of transcripts.")
+                title: ControlPermission.settingsName,
+                subtitle: "用于全局快捷键和跨应用键入。此权限允许控制其他应用，请按需授权。"
             )
         }
     }
@@ -141,6 +133,8 @@ struct OnboardingPermissionDescriptor {
 enum OnboardingPermissionStatus: Equatable {
     case granted
     case needsAccess
+    /// Granted for chosen apps only, which isn't enough (macOS 27.3 and later).
+    case limited
     case denied
     case restricted
     case unknown
@@ -150,7 +144,7 @@ enum OnboardingPermissionStatus: Equatable {
     }
 
     var requiresSettings: Bool {
-        self == .denied || self == .restricted
+        self == .denied || self == .restricted || self == .limited
     }
 
     var label: String {
@@ -159,6 +153,8 @@ enum OnboardingPermissionStatus: Equatable {
             return String(localized: "Granted")
         case .needsAccess:
             return String(localized: "Needs access")
+        case .limited:
+            return String(localized: "Limited")
         case .denied:
             return String(localized: "Denied")
         case .restricted:
@@ -174,7 +170,7 @@ enum OnboardingPermissionStatus: Equatable {
             return AppTheme.Text.secondary
         case .needsAccess:
             return AppTheme.Text.secondary
-        case .denied, .restricted:
+        case .denied, .restricted, .limited:
             return AppTheme.Status.error
         case .unknown:
             return AppTheme.Text.secondary
@@ -185,7 +181,6 @@ enum OnboardingPermissionStatus: Equatable {
 enum PrivacySettingsPane {
     case microphone
     case accessibility
-    case screenRecording
 
     var urlString: String {
         switch self {
@@ -193,8 +188,6 @@ enum PrivacySettingsPane {
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         case .accessibility:
             return "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        case .screenRecording:
-            return "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         }
     }
 }

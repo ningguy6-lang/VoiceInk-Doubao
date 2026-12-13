@@ -11,3 +11,6 @@ PROVISIONING_PROFILE_SPECIFIER =
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) LOCAL_BUILD
 
 #include? ".voiceink-signing.xcconfig"
+
+// Never ship a Release executable that permits debugger attachment.
+CODE_SIGN_INJECT_BASE_ENTITLEMENTS[config=Release] = NO

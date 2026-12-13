@@ -1,214 +1,38 @@
 import AppKit
 import ApplicationServices
-import Carbon
-import Foundation
-import os
-
-@MainActor
-final class SelectedTextService {
-    private static let capture = SelectedTextCapture(
-        environment: .live,
-        pasteboard: SystemSelectionPasteboard(.general)
-    )
-
-    static func captureClipboardText() -> String? {
-        capture.captureClipboardText()
-    }
-
-    static func fetchSelectedText(isEnabled: Bool) async -> String? {
-        guard isEnabled else { return nil }
-        return await capture.fetchSelectedText()
-    }
-}
 
 enum SelectedTextReading: Sendable {
     case text(String), empty, unavailable
 }
 
-enum SelectionMenuCopyLookup: Sendable {
-    case enabled(@MainActor @Sendable () -> Bool)
-    case disabled
-    case notFound
-}
-
-/// System access is supplied separately so regression tests never send keys or
-/// access the user's clipboard. Production and tests run the same capture logic.
 @MainActor
-struct SelectedTextCaptureEnvironment {
-    var hasAccessibilityPermission: () -> Bool
-    var frontmostProcessID: () -> pid_t?
-    var currentProcessID: pid_t
-    var readSelection: (pid_t) async -> SelectedTextReading
-    var postCopy: (pid_t) -> Bool
-    var uptime: () -> TimeInterval
-    var waitForClipboardChange: () async -> Void
-    var copyWait: TimeInterval = 0.18
-    var findMenuCopy: (pid_t) async -> SelectionMenuCopyLookup = { _ in .notFound }
-
-    static var live: Self {
-        Self(
-            hasAccessibilityPermission: { AXIsProcessTrusted() },
-            frontmostProcessID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-            currentProcessID: ProcessInfo.processInfo.processIdentifier,
-            readSelection: { pid in
-                await Task.detached(priority: .userInitiated) {
-                    SelectionAccessibility.read(processID: pid)
-                }.value
-            },
-            postCopy: { pid in
-                guard let events = SelectionCopyShortcut.makeEvents() else { return false }
-                for event in events { event.postToPid(pid) }
-                return true
-            },
-            uptime: { ProcessInfo.processInfo.systemUptime },
-            waitForClipboardChange: { try? await Task.sleep(for: .milliseconds(10)) },
-            findMenuCopy: { pid in
-                let result = await Task.detached(priority: .userInitiated) {
-                    SelectionMenuCopy.find(processID: pid)
-                }.value
-                switch result {
-                case .enabled(let menuCopy):
-                    return .enabled({ menuCopy.press() })
-                case .disabled:
-                    return .disabled
-                case .notFound:
-                    return .notFound
-                }
-            }
-        )
-    }
-}
-
-@MainActor
-protocol SelectionPasteboard: AnyObject {
-    var changeCount: Int { get }
-    func capture() -> ClipboardSnapshot?
-    func readText() -> String?
-    func markTransient(ifUnchangedSince changeCount: Int) -> ClipboardWriteResult
-    func restore(_ snapshot: ClipboardSnapshot, ifUnchangedSince changeCount: Int) -> ClipboardWriteResult
-}
-
-enum ClipboardWriteResult {
-    case complete(changeCount: Int), failed(changeCount: Int), changed
-}
-
-@MainActor
-final class SelectedTextCapture {
+enum SelectedTextService {
     private static let selectedTextWordLimit = 2_500
-    private let environment: SelectedTextCaptureEnvironment
-    private let pasteboard: any SelectionPasteboard
-    private var copyInProgress = false
-    private var unrestoredCopyChangeCount: Int?
-    private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "SelectedTextService")
+    // Languages without spaces, long URLs and binary-looking selections can
+    // otherwise pass the word limit intact. Never send an incomplete selection.
+    private static let selectionByteLimit = 64 * 1024
 
-    init(environment: SelectedTextCaptureEnvironment, pasteboard: any SelectionPasteboard) {
-        self.environment = environment
-        self.pasteboard = pasteboard
-    }
-
-    /// Snapshot at recording start; the final mode decides whether to use it later.
-    func captureClipboardText() -> String? {
-        guard !copyInProgress else { return nil }
-        // A failed restore can leave our selected text on the pasteboard.
-        // Keep excluding it until the clipboard changes independently.
-        if let count = unrestoredCopyChangeCount, pasteboard.changeCount == count { return nil }
-        unrestoredCopyChangeCount = nil
-        return Self.normalized(pasteboard.readText())
-    }
-
-    func fetchSelectedText() async -> String? {
-        let cancellation = OSAllocatedUnfairLock(initialState: false)
-        return await withTaskCancellationHandler {
-            guard !Task.isCancelled, environment.hasAccessibilityPermission(),
-                let pid = environment.frontmostProcessID(), pid > 0,
-                pid != environment.currentProcessID else { return nil }
-            let reading = await environment.readSelection(pid)
-            guard !cancellation.withLock({ $0 }), environment.frontmostProcessID() == pid else { return nil }
-            switch reading {
-            case .text(let text): return Self.normalizedSelection(text)
-            // A known empty selection must not become a Copy-current-line command
-            // in editors that support copying without a selection.
-            case .empty: return nil
-            case .unavailable: break
-            }
-
-            // Serialize temporary clipboard operations, without queueing a Copy
-            // that could run after the user has moved to another selection.
-            guard !copyInProgress else { return nil }
-            copyInProgress = true
-            defer { copyInProgress = false }
-            let menuCopyLookup = await environment.findMenuCopy(pid)
-            guard !cancellation.withLock({ $0 }), environment.frontmostProcessID() == pid else { return nil }
-            let menuCopy: (@MainActor () -> Bool)?
-            switch menuCopyLookup {
-            case .enabled(let press):
-                menuCopy = press
-            case .disabled:
-                // Edit > Copy is explicitly disabled, so nothing is selected — abort without posting Cmd+C or sleeping.
-                return nil
-            case .notFound:
-                menuCopy = nil
-            }
-            let initialCount = pasteboard.changeCount
-            guard let saved = pasteboard.capture(), pasteboard.changeCount == initialCount else { return nil }
-
-            // Cancellation stops an operation that has not posted yet. Once posted,
-            // the independent task must finish its best-effort clipboard cleanup.
-            let operation = Task { @MainActor in
-                guard !cancellation.withLock({ $0 }), environment.frontmostProcessID() == pid,
-                    pasteboard.changeCount == initialCount else { return nil as String? }
-                let menuCopyDispatched = menuCopy?() ?? false
-                if !menuCopyDispatched {
-                    guard !cancellation.withLock({ $0 }), environment.frontmostProcessID() == pid,
-                        pasteboard.changeCount == initialCount else { return nil }
-                    guard environment.postCopy(pid) else { return nil }
-                }
-                let deadline = environment.uptime() + environment.copyWait
-                while pasteboard.changeCount == initialCount, environment.uptime() < deadline {
-                    await environment.waitForClipboardChange()
-                }
-                let copiedCount = pasteboard.changeCount
-                // Several ownership changes cannot be safely attributed to our Copy.
-                // Abstain rather than overwrite a potentially newer user copy.
-                guard copiedCount == initialCount + 1 else { return nil }
-                var cleanupCount = copiedCount
-                // Install cleanup before marking or reading, including failed reads,
-                // cancellation and focus loss. Never adopt an unrelated change count.
-                defer {
-                    switch pasteboard.restore(saved, ifUnchangedSince: cleanupCount) {
-                    case .complete, .changed:
-                        unrestoredCopyChangeCount = nil
-                    case .failed(let count):
-                        unrestoredCopyChangeCount = count
-                        logger.error("Unable to restore the previous clipboard contents")
-                    }
-                }
-                switch pasteboard.markTransient(ifUnchangedSince: copiedCount) {
-                case .complete(let count): cleanupCount = count
-                case .failed(let count):
-                    cleanupCount = count
-                    return nil
-                case .changed: return nil
-                }
-                let text = pasteboard.readText()
-                // macOS has no atomic compare-and-restore operation; this check
-                // reduces races, but cannot eliminate concurrent clipboard writes.
-                guard pasteboard.changeCount == cleanupCount else { return nil }
-                guard !cancellation.withLock({ $0 }), environment.frontmostProcessID() == pid else { return nil }
-                return Self.normalizedSelection(text)
-            }
-            let text = await operation.value
-            guard !cancellation.withLock({ $0 }), environment.frontmostProcessID() == pid else { return nil }
-            return text
-        } onCancel: {
-            cancellation.withLock { $0 = true }
+    /// An unavailable selection is simply omitted. Never synthesize a Copy command.
+    static func fetchSelectedText(
+        isEnabled: Bool,
+        hasPermission: () -> Bool = { ControlPermission.isGranted },
+        frontmost: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        read: (pid_t) async -> SelectedTextReading = { pid in
+            await Task.detached(priority: .userInitiated) {
+                SelectionAccessibility.read(processID: pid)
+            }.value
         }
+    ) async -> String? {
+        guard isEnabled, !Task.isCancelled, hasPermission(), let pid = frontmost(),
+            pid != ProcessInfo.processInfo.processIdentifier
+        else { return nil }
+        guard case let .text(text) = await read(pid), !Task.isCancelled, frontmost() == pid else { return nil }
+        return normalizedSelection(text)
     }
 
-    /// Limit both accessibility and Copy captures before storing selected-text context.
     /// Words are whitespace-separated; preserve the original formatting within the limit.
     private static func normalizedSelection(_ text: String?) -> String? {
-        guard let text = normalized(text) else { return nil }
+        guard let text, text.utf8.count <= selectionByteLimit, let text = normalized(text) else { return nil }
         let words = text.split(maxSplits: selectedTextWordLimit, whereSeparator: \.isWhitespace)
         guard words.count > selectedTextWordLimit else { return text }
         return String(text[..<words[selectedTextWordLimit - 1].endIndex])
@@ -218,253 +42,6 @@ final class SelectedTextCapture {
         guard let text else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-}
-
-/// An immutable accessibility reference, discovered off the main actor and only
-/// pressed on the main actor after capture rechecks focus and cancellation.
-struct SelectionMenuCopy: @unchecked Sendable {
-    private let element: AXUIElement
-    private static let lookupWait: TimeInterval = 0.1
-    private static let messagingWait: Float = 0.02
-
-    enum FindResult: Sendable {
-        case enabled(SelectionMenuCopy)
-        case disabled
-        case notFound
-    }
-
-    static func find(processID: pid_t) -> FindResult {
-        let lookup = Lookup(deadline: ProcessInfo.processInfo.systemUptime + lookupWait)
-        let app = AXUIElementCreateApplication(processID)
-        guard let menuBar = lookup.element(kAXMenuBarAttribute, from: app),
-            let edit = lookup.children(of: menuBar).first(where: {
-                lookup.attribute(kAXTitleAttribute, from: $0) as? String == "Edit"
-            })
-        else { return .notFound }
-
-        // Follow Edit > Copy directly. Localized or custom menus keep using the
-        // layout-aware shortcut rather than searching the entire menu tree.
-        for menu in lookup.children(of: edit) {
-            for item in lookup.children(of: menu) {
-                guard ProcessInfo.processInfo.systemUptime < lookup.deadline else { return .notFound }
-                guard lookup.attribute(kAXTitleAttribute, from: item) as? String == "Copy",
-                    lookup.attribute(kAXRoleAttribute, from: item) as? String == kAXMenuItemRole
-                else { continue }
-                if let enabled = lookup.attribute(kAXEnabledAttribute, from: item) as? Bool {
-                    return enabled ? .enabled(Self(element: item)) : .disabled
-                }
-                return .notFound
-            }
-        }
-        return .notFound
-    }
-
-    @MainActor
-    func press() -> Bool {
-        guard AXUIElementSetMessagingTimeout(element, Self.messagingWait) == .success else { return false }
-        switch AXUIElementPerformAction(element, kAXPressAction as CFString) {
-        case .success, .cannotComplete:
-            // cannotComplete can leave Copy pending in the target app. Wait for
-            // its clipboard write without posting a second Copy via Cmd+C.
-            return true
-        default:
-            return false
-        }
-    }
-
-    private struct Lookup {
-        let deadline: TimeInterval
-
-        func attribute(_ name: String, from element: AXUIElement) -> CFTypeRef? {
-            let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            guard remaining > 0,
-                AXUIElementSetMessagingTimeout(element, min(Float(remaining), SelectionMenuCopy.messagingWait)) == .success
-            else { return nil }
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-            return value
-        }
-
-        func element(_ name: String, from parent: AXUIElement) -> AXUIElement? {
-            guard let value = attribute(name, from: parent), CFGetTypeID(value) == AXUIElementGetTypeID() else {
-                return nil
-            }
-            return unsafeDowncast(value, to: AXUIElement.self)
-        }
-
-        func children(of element: AXUIElement) -> [AXUIElement] {
-            guard let children = attribute(kAXChildrenAttribute, from: element) as? [AXUIElement] else { return [] }
-            return Array(children.prefix(128))
-        }
-    }
-}
-
-/// Creates Cmd+C events without posting them.
-enum SelectionCopyShortcut {
-    private static let cachedKeyCode = OSAllocatedUnfairLock<(sourceID: String, keyboardType: UInt32, keyCode: CGKeyCode)?>(
-        initialState: nil
-    )
-
-    static func makeEvents() -> [CGEvent]? {
-        let keyboardType = UInt32(LMGetKbdType())
-        let currentSource = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()
-        let currentSourceID: String? = currentSource.flatMap { source in
-            guard let idRef = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
-            return Unmanaged<CFString>.fromOpaque(idRef).takeUnretainedValue() as String
-        }
-
-        let keyCode: CGKeyCode?
-        if let currentSourceID,
-            let cached = cachedKeyCode.withLock({ $0 }),
-            cached.sourceID == currentSourceID && cached.keyboardType == keyboardType
-        {
-            keyCode = cached.keyCode
-        } else {
-            let sources = [
-                currentSource,
-                TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
-            ]
-            let resolved = sources.compactMap { $0 }.lazy.compactMap { source -> CGKeyCode? in
-                guard let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-                let layoutData = Unmanaged<CFData>.fromOpaque(data).takeUnretainedValue()
-                return copyKeyCode(layoutData: layoutData, keyboardType: keyboardType)
-            }.first
-            if let currentSourceID, let resolved {
-                cachedKeyCode.withLock { $0 = (currentSourceID, keyboardType, resolved) }
-            }
-            keyCode = resolved
-        }
-        guard let keyCode else { return nil }
-        let source = CGEventSource(stateID: .privateState)
-        guard let commandDown = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: true),
-            let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-            let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false),
-            let commandUp = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: false) else { return nil }
-        commandDown.flags = .maskCommand
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        commandUp.flags = []
-        return [commandDown, down, up, commandUp]
-    }
-
-    static func copyKeyCode(layoutData: CFData, keyboardType: UInt32) -> CGKeyCode? {
-        guard CFDataGetLength(layoutData) >= MemoryLayout<UCKeyboardLayout>.size,
-            let bytes = CFDataGetBytePtr(layoutData) else { return nil }
-        return bytes.withMemoryRebound(to: UCKeyboardLayout.self, capacity: 1) { layout in
-            for keyCode in UInt16(0)..<128 {
-                var deadKeyState: UInt32 = 0
-                var characters = [UniChar](repeating: 0, count: 4)
-                var length = 0
-                // Honor layouts such as Dvorak–QWERTY ⌘ that remap under Command.
-                let status = UCKeyTranslate(
-                    layout, keyCode, UInt16(kUCKeyActionDown), UInt32(cmdKey >> 8), keyboardType,
-                    OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeyState,
-                    characters.count, &length, &characters
-                )
-                if status == noErr, length == 1, characters[0] == 0x63 || characters[0] == 0x43 {
-                    return keyCode
-                }
-            }
-            return nil
-        }
-    }
-}
-
-@MainActor
-final class SystemSelectionPasteboard: SelectionPasteboard {
-    private let pasteboard: NSPasteboard
-
-    init(_ pasteboard: NSPasteboard) { self.pasteboard = pasteboard }
-    var changeCount: Int { pasteboard.changeCount }
-    func capture() -> ClipboardSnapshot? { ClipboardSnapshot.capture(pasteboard) }
-    func readText() -> String? { pasteboard.string(forType: .string) }
-    func markTransient(ifUnchangedSince count: Int) -> ClipboardWriteResult {
-        guard pasteboard.changeCount == count else { return .changed }
-        // The target app owns the initial Copy write. These advisory markers can
-        // only be added afterward; they cannot revoke an earlier history/sync read.
-        let types = ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType", "org.nspasteboard.AutoGeneratedType"]
-            .map { NSPasteboard.PasteboardType($0) }
-        let markedCount = pasteboard.addTypes(types, owner: nil)
-        guard markedCount > 0 else {
-            // AppKit can refuse addTypes for contents owned by another app
-            // (returning -1). Markers are advisory: read and restore the Copy
-            // result without them, but only while its change count is unchanged.
-            return pasteboard.changeCount == count ? .complete(changeCount: count) : .changed
-        }
-        for type in types {
-            guard pasteboard.changeCount == markedCount else { return .changed }
-            guard pasteboard.setData(Data(), forType: type) else {
-                return pasteboard.changeCount == markedCount ? .failed(changeCount: markedCount) : .changed
-            }
-        }
-        return pasteboard.changeCount == markedCount ? .complete(changeCount: markedCount) : .changed
-    }
-
-    func restore(_ snapshot: ClipboardSnapshot, ifUnchangedSince count: Int) -> ClipboardWriteResult {
-        snapshot.restore(to: pasteboard, ifUnchangedSince: count)
-    }
-}
-
-@MainActor
-protocol ClipboardRestorationTarget {
-    var changeCount: Int { get }
-    func clearContents() -> Int
-    func writeObjects(_ objects: [NSPasteboardWriting]) -> Bool
-}
-
-extension NSPasteboard: ClipboardRestorationTarget {}
-
-@MainActor
-struct ClipboardSnapshot {
-    let items: [[(NSPasteboard.PasteboardType, Data)]]
-
-    static func capture(_ pasteboard: NSPasteboard) -> ClipboardSnapshot? {
-        let items = pasteboard.pasteboardItems
-        // Missing item data is not the same as an empty clipboard.
-        guard items != nil || pasteboard.types?.isEmpty != false else { return nil }
-        var saved: [[(NSPasteboard.PasteboardType, Data)]] = []
-        for item in items ?? [] {
-            var representations: [(NSPasteboard.PasteboardType, Data)] = []
-            for type in item.types {
-                guard let data = item.data(forType: type) else { return nil }
-                representations.append((type, data))
-            }
-            guard !representations.isEmpty else { return nil }
-            saved.append(representations)
-        }
-        return ClipboardSnapshot(items: saved)
-    }
-
-    func restore(to pasteboard: any ClipboardRestorationTarget, ifUnchangedSince count: Int) -> ClipboardWriteResult {
-        var ownedCount = count
-        for _ in 0..<3 {
-            // Items become bound to a pasteboard on write. Recreate them for retries,
-            // and finish all fallible item preparation before clearing any contents.
-            guard let restored = makeItems() else { return .failed(changeCount: ownedCount) }
-            guard pasteboard.changeCount == ownedCount else { return .changed }
-            ownedCount = pasteboard.clearContents()
-            guard pasteboard.changeCount == ownedCount else { return .changed }
-            if restored.isEmpty || pasteboard.writeObjects(restored) {
-                return pasteboard.changeCount == ownedCount ? .complete(changeCount: ownedCount) : .changed
-            }
-            // Only retry while the count returned by our own clear still matches.
-            // A fresh count sampled after a failure could belong to a user copy.
-            guard pasteboard.changeCount == ownedCount else { return .changed }
-        }
-        return .failed(changeCount: ownedCount)
-    }
-
-    private func makeItems() -> [NSPasteboardItem]? {
-        var restored: [NSPasteboardItem] = []
-        for representations in items {
-            let item = NSPasteboardItem()
-            for (type, data) in representations {
-                guard item.setData(data, forType: type) else { return nil }
-            }
-            restored.append(item)
-        }
-        return restored
     }
 }
 
@@ -503,8 +80,6 @@ private enum SelectionAccessibility {
                 }
             }
         }
-        // Some apps return empty strings even for a nonempty selection. Only
-        // an explicit zero-length range above can safely suppress Copy fallback.
         return .unavailable
     }
 
@@ -514,5 +89,4 @@ private enum SelectionAccessibility {
             let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
-
 }

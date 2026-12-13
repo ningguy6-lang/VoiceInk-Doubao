@@ -44,7 +44,7 @@ class WhisperTranscriptionService: TranscriptionService {
             do {
                 whisperContext = try await WhisperContext.createContext(path: modelURL.path)
             } catch {
-                logger.error("❌ Failed to load model: \(model.name, privacy: .public) - \(error, privacy: .public)")
+                logger.error("❌ Failed to load model: \(model.name, privacy: .public) - \(error, privacy: .private)")
                 throw VoiceInkEngineError.modelLoadFailed
             }
         }

@@ -2,6 +2,8 @@ import OSLog
 import SwiftUI
 
 enum ViewType: String, CaseIterable, Identifiable {
+    case home = "Home"
+    case insights = "Insights"
     case modes = "Modes"
     case shortcuts = "Shortcuts"
     case history = "History"
@@ -24,11 +26,17 @@ enum ViewType: String, CaseIterable, Identifiable {
 final class MainWindowNavigation: ObservableObject {
     static let shared = MainWindowNavigation()
 
-    @Published var selectedView: ViewType = .modes
+    @Published var selectedView: ViewType = .home {
+        didSet {
+            if selectedView != .modes, shortcutPanel != nil { shortcutPanel = nil }
+        }
+    }
+    @Published var shortcutPanel: ShortcutAnchor?
+    @Published var searchDestination: AppSearchDestination?
     @Published var dictionarySettingsRequested = false
     @Published var focusedModeId: UUID?
 
-    private init() {}
+    init() {}
 
     func navigate(to destination: String) {
         guard let viewType = ViewType.resolve(destination: destination) else {
@@ -39,7 +47,30 @@ final class MainWindowNavigation: ObservableObject {
     }
 
     func navigate(to destination: ViewType) {
+        // Preserve existing menu, search, settings and notification links.
+        if destination == .shortcuts {
+            openShortcuts()
+            return
+        }
+        shortcutPanel = nil
         selectedView = destination
+    }
+
+    func openShortcuts(_ anchor: ShortcutAnchor = .recording) {
+        selectedView = .modes
+        shortcutPanel = anchor
+    }
+
+    func openSearchResult(_ result: AppSearchResult) {
+        switch result.destination {
+        case .mode(let id): openMode(id)
+        case .shortcuts(let anchor): openShortcuts(anchor)
+        case .dictionarySettings: openDictionarySettings()
+        case .page: navigate(to: result.page)
+        default:
+            searchDestination = result.destination
+            navigate(to: result.page)
+        }
     }
 
     func openMode(_ modeId: UUID) {
@@ -57,14 +88,24 @@ struct ContentView: View {
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "ContentView")
     private static let detailBackgroundTintOpacity = 0.50
     @EnvironmentObject private var navigation: MainWindowNavigation
+    @State private var isSearching = false
 
     var body: some View {
         HStack(spacing: 0) {
-            AppSidebar(selectedView: $navigation.selectedView)
+            AppSidebar(selectedView: Binding(
+                get: { navigation.selectedView }, set: { navigation.navigate(to: $0) }
+            )) { isSearching = true }
 
             detailContent
         }
         .frame(minWidth: AppWindowLayout.minimumWidth, minHeight: AppWindowLayout.minimumHeight)
+        .disabled(isSearching)
+        .accessibilityHidden(isSearching)
+        .overlay {
+            if isSearching {
+                AppSearchPanel { isSearching = false }
+            }
+        }
         .onAppear {
             logger.notice("ContentView appeared")
         }
@@ -102,10 +143,10 @@ struct ContentView: View {
     @ViewBuilder
     private func detailView(for viewType: ViewType) -> some View {
         switch viewType {
-        case .modes:
+        case .home, .insights:
+            DashboardView(showsInsights: viewType == .insights)
+        case .modes, .shortcuts:
             ModeView()
-        case .shortcuts:
-            ShortcutsHubView()
         case .history:
             HistoryView()
         case .transcribeAudio:

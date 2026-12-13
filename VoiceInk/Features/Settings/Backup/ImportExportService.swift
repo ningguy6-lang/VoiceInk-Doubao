@@ -183,14 +183,17 @@ class ImportExportService {
             audioResumptionDelay: mediaController.audioResumptionDelay,
             isTextFormattingEnabled: UserDefaults.standard.bool(forKey: keyIsTextFormattingEnabled),
             isExperimentalFeaturesEnabled: UserDefaults.standard.bool(forKey: "isExperimentalFeaturesEnabled"),
-            restoreClipboardAfterPaste: UserDefaults.standard.bool(forKey: "restoreClipboardAfterPaste"),
-            clipboardRestoreDelay: UserDefaults.standard.double(forKey: "clipboardRestoreDelay"),
+            startSoundVolume: CustomSoundManager.shared.volume(for: .start),
+            stopSoundVolume: CustomSoundManager.shared.volume(for: .stop),
+            keepFailedPaste: UserDefaults.standard.bool(forKey: "keepFailedPaste"),
             pasteMethod: PasteMethod.current().rawValue,
             smartPunctuationEnabled: UserDefaults.standard.bool(forKey: SmartPunctuation.settingsKey),
             finishAndSendKey: FinishAndSendSettings.selectedKey.rawValue,
             isAutoLearnDictionaryEnabled: AutoLearnSettings.isEnabled,
             autoLearnMinimumCorrections: AutoLearnSettings.minimumCorrections,
-            autoLearnAIReviewMode: AutoLearnSettings.aiReviewMode.rawValue
+            autoLearnAIReviewMode: AutoLearnSettings.aiReviewMode.rawValue,
+            defaultDoubleTap: .current,
+            secondaryDoubleTap: ShortcutStore.gesture(for: .secondaryRecording)?.doubleTap
         )
 
         let exportedSettings = BackupFile(
@@ -202,7 +205,10 @@ class ImportExportService {
             wordReplacements: exportedWordReplacements,
             generalSettings: generalSettingsToExport,
             customEmojis: emojiManager.customEmojis,
-            customCloudModels: customModels
+            customCloudModels: customModels,
+            modeGestures: modeConfigs.reduce(into: [:]) { gestures, config in
+                gestures[config.id.uuidString] = ShortcutStore.gesture(for: .mode(config.id))
+            }
         )
 
         let encoder = JSONEncoder()

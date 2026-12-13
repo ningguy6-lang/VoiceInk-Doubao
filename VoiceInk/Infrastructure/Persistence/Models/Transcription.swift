@@ -14,6 +14,8 @@ final class Transcription {
 
     var id: UUID = UUID()
     var text: String = ""
+    // Optional for lightweight migration. Kept only with explicit consent.
+    var rawText: String?
     var enhancedText: String?
     var timestamp: Date = Date()
     var duration: TimeInterval = 0
@@ -34,6 +36,7 @@ final class Transcription {
     init(
         text: String,
         duration: TimeInterval,
+        rawText: String? = nil,
         enhancedText: String? = nil,
         audioFileURL: String? = nil,
         transcriptionModelName: String? = nil,
@@ -49,6 +52,7 @@ final class Transcription {
     ) {
         self.id = UUID()
         self.text = text
+        self.rawText = Self.storedRawText(rawText, processedText: text)
         self.enhancedText = enhancedText
         self.timestamp = Date()
         self.duration = duration
@@ -65,11 +69,22 @@ final class Transcription {
         self.transcriptionStatus = transcriptionStatus.rawValue
     }
 
+    static let rawHistoryKey = "SaveRawRecognitionHistory"
+
+    static func storedRawText(_ raw: String?, processedText: String, defaults: UserDefaults = .standard) -> String? {
+        guard defaults.bool(forKey: rawHistoryKey),
+              !(defaults.bool(forKey: CleanupSettingsKeys.isTranscriptionCleanupEnabled)
+                && defaults.integer(forKey: CleanupSettingsKeys.transcriptionRetentionMinutes) == 0),
+              let raw, raw != processedText, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return raw
+    }
+
     func markAsCanceledTranscription(
         duration: TimeInterval? = nil,
         modelName: String? = nil
     ) {
         text = Self.canceledTranscriptionText
+        rawText = nil
         enhancedText = nil
         transcriptionStatus = TranscriptionStatus.canceled.rawValue
         if let duration {

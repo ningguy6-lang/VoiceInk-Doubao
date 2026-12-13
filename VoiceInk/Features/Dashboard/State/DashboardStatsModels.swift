@@ -488,9 +488,10 @@ final class DashboardStatsCache: @unchecked Sendable {
     func shouldRefreshSnapshotAutomatically() -> Bool {
         lock.lock()
         let metadata = snapshotMetadata
+        let stale = isStale
         lock.unlock()
 
-        guard let metadata else {
+        guard !stale, let metadata else {
             return true
         }
 

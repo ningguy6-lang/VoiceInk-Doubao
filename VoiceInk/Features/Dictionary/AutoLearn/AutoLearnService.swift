@@ -304,7 +304,7 @@ actor AutoLearnService {
             return nil
         }
 
-        // Finalize the previous session after Command-V so Accessibility and
+        // Finalize the previous session after typing so Accessibility and
         // SwiftData work do not delay the paste.
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration

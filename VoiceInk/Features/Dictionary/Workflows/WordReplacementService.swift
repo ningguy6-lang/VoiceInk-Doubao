@@ -39,7 +39,7 @@ final class WordReplacementService {
         do {
             replacements = try context.fetch(descriptor)
         } catch {
-            logger.error("Could not load word replacements: \(error, privacy: .public)")
+            logger.error("Could not load word replacements: \(error, privacy: .private)")
             return text
         }
 
@@ -173,7 +173,7 @@ final class WordReplacementService {
                 )
             } catch {
                 logger.error(
-                    "Could not build matcher for word replacement \(rule.original, privacy: .private): \(error, privacy: .public)"
+                    "Could not build matcher for word replacement \(rule.original, privacy: .private): \(error, privacy: .private)"
                 )
                 return nil
             }

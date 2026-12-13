@@ -78,6 +78,7 @@ class AudioTranscriptionService: ObservableObject {
                 try await self.serviceRegistry.transcribe(audioURL: chunk, model: model, context: requestContext)
             }
             let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
+            let modelOutput = text
             text = TranscriptionOutputFilter.filter(text, language: language)
             text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             text = try await vocabulary.correctTranscription(text)
@@ -101,7 +102,7 @@ class AudioTranscriptionService: ObservableObject {
             let permanentURL = recordingsDirectory.appendingPathComponent(fileName)
 
             let transcription = Transcription(
-                text: text, duration: duration, transcriptionModelName: model.displayName,
+                text: text, duration: duration, rawText: modelOutput, transcriptionModelName: model.displayName,
                 transcriptionDuration: transcriptionDuration, modeName: modeName, modeEmoji: modeEmoji
             )
             var enhancementFailure: String?
@@ -150,7 +151,7 @@ class AudioTranscriptionService: ObservableObject {
             }
             return AudioRetranscriptionResult(transcription: transcription, enhancementFailure: enhancementFailure)
         } catch {
-            logger.error("❌ Transcription failed: \(error, privacy: .public)")
+            logger.error("❌ Transcription failed: \(error, privacy: .private)")
             currentError = .transcriptionFailed
             throw error
         }

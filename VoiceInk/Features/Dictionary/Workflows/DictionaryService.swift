@@ -165,7 +165,7 @@ enum DictionaryService {
         } catch {
             context.rollback()
             logger.error(
-                "Failed to clean dictionary data from \(source, privacy: .public): \(error, privacy: .public)"
+                "Failed to clean dictionary data from \(source, privacy: .public): \(error, privacy: .private)"
             )
             return false
         }

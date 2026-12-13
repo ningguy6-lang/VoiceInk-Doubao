@@ -1,18 +1,27 @@
 import AppKit
 import SwiftUI
 
-enum CloudProviderCapabilityFilter {
-    case all
-    case transcriptionOnly
-    case enhancementOnly
+extension ModelProvider {
+    var isLocalRecognition: Bool {
+        [.whisper, .nativeApple, .fluidAudio, .transcribeCpp].contains(self)
+    }
 }
 
-struct CloudProviderManagementView: View {
-    let selectedProviderID: String?
-    var capabilityFilter: CloudProviderCapabilityFilter = .all
-    let onSelectProvider: (ProviderDescriptor) -> Void
+extension ProviderDescriptor {
+    var searchTerms: String {
+        switch providerKey.lowercased() {
+        case "doubao": return "豆包 火山引擎 seed asr 文件 流式 密钥 热词 标点"
+        case "deepseek": return "深度求索 润色 DeepSeek 密钥"
+        default: return "云端 服务商 API 密钥"
+        }
+    }
 
-    private var providerDescriptors: [ProviderDescriptor] {
+    var hasCredential: Bool {
+        if let cloudProvider { return cloudProvider.hasConfiguredKey }
+        return APIKeyManager.shared.hasAPIKey(forProvider: providerKey)
+    }
+
+    static var catalog: [ProviderDescriptor] {
         let enhancementProviders: [AIProvider] = [
             .deepSeek,
             .openAI,
@@ -49,22 +58,12 @@ struct CloudProviderManagementView: View {
             )
         }
 
-        let filteredDescriptors: [ProviderDescriptor]
-        switch capabilityFilter {
-        case .all:
-            filteredDescriptors = descriptors
-        case .transcriptionOnly:
-            filteredDescriptors = descriptors.filter(\.hasTranscription)
-        case .enhancementOnly:
-            filteredDescriptors = descriptors.filter(\.hasEnhancement)
-        }
-
         let preferredOrder = [
             "Doubao", "DeepSeek", "Groq", "Cerebras", "Gemini", "OpenAI", "OpenRouter", "Anthropic", "Mistral",
             "Deepgram", "ElevenLabs", "Soniox", "Speechmatics", "AssemblyAI", "xAI", "Cartesia", "Zoom Scribe",
         ]
 
-        return filteredDescriptors.sorted { first, second in
+        return descriptors.sorted { first, second in
             let firstIndex = preferredOrder.firstIndex(of: first.displayName) ?? Int.max
             let secondIndex = preferredOrder.firstIndex(of: second.displayName) ?? Int.max
             if firstIndex != secondIndex { return firstIndex < secondIndex }
@@ -72,51 +71,7 @@ struct CloudProviderManagementView: View {
         }
     }
 
-    private var sectionTitle: String {
-        switch capabilityFilter {
-        case .all:
-            return "云端服务商"
-        case .transcriptionOnly:
-            return "云端语音识别服务商"
-        case .enhancementOnly:
-            return "云端 AI 大模型服务商"
-        }
-    }
-
-    private var sectionSubtitle: String {
-        switch capabilityFilter {
-        case .all:
-            return "点击任一服务商即可配置 API 密钥与可用模型。"
-        case .transcriptionOnly:
-            return "将语音实时或离线转为文字（如豆包语音、Groq Whisper、OpenAI、Deepgram 等）。"
-        case .enhancementOnly:
-            return "用于 AI 润色、自动翻译、语音问答、语音指令及录音中指令切分（如 DeepSeek、Gemini、OpenAI、Claude 等）。"
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(sectionTitle)
-                    .font(.system(size: 14.5, weight: .semibold))
-                Text(sectionSubtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            ForEach(providerDescriptors) { descriptor in
-                ProviderListRow(
-                    descriptor: descriptor,
-                    isSelected: selectedProviderID == descriptor.id,
-                    onSelect: {
-                        onSelectProvider(descriptor)
-                    }
-                )
-            }
-        }
-    }
-
-    private func matchingCloudProvider(for aiProvider: AIProvider) -> (any CloudProvider)? {
+    private static func matchingCloudProvider(for aiProvider: AIProvider) -> (any CloudProvider)? {
         CloudProviderRegistry.allProviders.first {
             $0.providerKey.caseInsensitiveCompare(aiProvider.rawValue) == .orderedSame
         }
@@ -222,108 +177,100 @@ struct ProviderDescriptor: Identifiable {
     }
 }
 
-private struct ProviderListRow: View {
-    @EnvironmentObject private var aiService: AIService
-    @EnvironmentObject private var transcriptionModelManager: TranscriptionModelManager
-
+struct ProviderCatalogCard: View {
     let descriptor: ProviderDescriptor
+    let models: [String]
+    let isTranscription: Bool
+    let isConfigured: Bool
     let isSelected: Bool
-    let onSelect: () -> Void
+    let open: () -> Void
 
-    private var isConfigured: Bool {
-        if let provider = descriptor.cloudProvider { return provider.hasConfiguredKey }
-        return APIKeyManager.shared.hasAPIKey(forProvider: descriptor.providerKey)
-    }
+    @State private var hovering = false
 
-    private var statusText: LocalizedStringKey {
-        isConfigured ? "Connected" : "Not connected"
-    }
-
-    private var statusColor: Color {
-        isConfigured ? AppTheme.Status.positive : .secondary
-    }
-
-    private var iconName: String {
-        if descriptor.hasTranscription && descriptor.hasEnhancement { return "rectangle.2.swap" }
-        if descriptor.hasTranscription { return "captions.bubble.fill" }
-        return "sparkles"
-    }
-
-    private var capabilitySummary: String {
-        var parts: [String] = []
-
-        let transcriptionCount = descriptor.transcriptionModels.count
-        if descriptor.hasTranscription {
-            parts.append(
-                transcriptionCount == 0
-                    ? String(localized: "Transcription")
-                    : transcriptionModelCountText(transcriptionCount)
-            )
+    private var capability: String {
+        if descriptor.cloudProvider?.modelProvider == .doubao {
+            return "豆包 · 文件与实时流式"
         }
-
-        if let provider = descriptor.aiProvider {
-            let enhancementCount = aiService.availableModels(for: provider).count
-            parts.append(
-                enhancementCount == 0
-                    ? String(localized: "Enhancement")
-                    : enhancementModelCountText(enhancementCount)
-            )
+        if isTranscription {
+            let live = descriptor.transcriptionModels.contains { $0.supportsStreaming }
+            return live ? "支持实时流式" : "录音识别"
         }
-
-        return parts.joined(separator: " · ")
-    }
-
-    private func transcriptionModelCountText(_ count: Int) -> String {
-        String.localizedStringWithFormat(
-            NSLocalizedString(
-                "%lld Transcription models", comment: "Number of transcription models available for a provider."),
-            Int64(count)
-        )
-    }
-
-    private func enhancementModelCountText(_ count: Int) -> String {
-        String.localizedStringWithFormat(
-            NSLocalizedString(
-                "%lld Enhancement models", comment: "Number of enhancement models available for a provider."),
-            Int64(count)
-        )
+        return "AI 后处理"
     }
 
     var body: some View {
-        Button(action: onSelect) {
-            HStack(spacing: 12) {
-                ProviderBrandIcon(
-                    descriptor: descriptor,
-                    fallbackSystemImage: iconName,
-                    isSelected: isSelected,
-                    size: 28,
-                    iconSize: 15
-                )
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(descriptor.displayName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.primary)
-
-                    Text(capabilitySummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        Button(action: open) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    ProviderBrandIcon(descriptor: descriptor,
+                                      fallbackSystemImage: isTranscription ? "waveform" : "sparkles",
+                                      isSelected: isSelected, size: 34, iconSize: 17)
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Circle().fill(isConfigured ? Color.green : Color.secondary.opacity(0.45))
+                            .frame(width: 6, height: 6)
+                        Text(isConfigured ? "已配置" : "未配置")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
-                Spacer()
-
-                ProviderStatusBadge(title: statusText, color: statusColor)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(descriptor.displayName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .foregroundStyle(hovering ? WorkspaceSurface.iris : .secondary)
+                }
+                HStack(spacing: 6) {
+                    Text(capability)
+                    if !models.isEmpty {
+                        Spacer(minLength: 0)
+                        Text("\(models.count) 个模型").monospacedDigit()
+                    }
+                }
+                .font(.caption)
+                .lineLimit(1)
+                .foregroundStyle(.secondary)
             }
-            .contentShape(Rectangle())
-            .padding(14)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(WorkspaceSurface(tint: isSelected || hovering ? WorkspaceSurface.iris : nil))
+            .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
-        .background(ProviderSurface(isActive: isSelected, cornerRadius: 10))
+        .onHover { hovering = $0 }
+        .help(models.isEmpty ? descriptor.displayName : models.prefix(6).joined(separator: " · "))
     }
+}
 
+struct ProviderEntry: Identifiable {
+    let descriptor: ProviderDescriptor
+    let names: [String]
+    let configured: Bool
+    var id: String { descriptor.id }
+}
+
+struct CloudProviderSection: View {
+    let entries: [ProviderEntry]
+    let isASR: Bool
+    let selectedID: String?
+    let open: (ProviderDescriptor) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            WorkspaceSectionTitle(title: "云端服务", symbol: "cloud",
+                                  detail: "选用后，\(isASR ? "音频" : "文本及启用的上下文")会发送给对应服务商")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 12)], spacing: 12) {
+                ForEach(entries) { entry in
+                    ProviderCatalogCard(descriptor: entry.descriptor, models: entry.names,
+                                        isTranscription: isASR, isConfigured: entry.configured,
+                                        isSelected: selectedID == entry.id) {
+                        open(entry.descriptor)
+                    }
+                }
+            }
+        }
+    }
 }

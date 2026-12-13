@@ -13,6 +13,7 @@ final class FullBackupReview {
     let replacementCount: Int
     let credentialCount: Int
     let encrypted: Bool
+    var preservesCredentials = false
     fileprivate let workspace: URL
     fileprivate var staged: URL { workspace.appendingPathComponent("prepared") }
 
@@ -72,6 +73,10 @@ struct FullBackupRestore {
     private var previous: URL { pending.appendingPathComponent("previous") }
     private var journal: URL { pending.appendingPathComponent("transaction.json") }
     private var committed: URL { pending.appendingPathComponent("committed") }
+    var recoveryCredentialDirectory: URL? {
+        fm.fileExists(atPath: journal.path) && !fm.fileExists(atPath: committed.path)
+            ? previous.appendingPathComponent("app") : nil
+    }
     var isPending: Bool { fm.fileExists(atPath: pending.path) }
     func hasPendingRestore() throws -> Bool { try BackupFiles.info(pending) != nil }
     var canDiscard: Bool { isPending && !fm.fileExists(atPath: journal.path) }
@@ -109,7 +114,9 @@ struct FullBackupRestore {
         try JSONEncoder().encode(receipt).write(to: staged.appendingPathComponent("folders.json"), options: .atomic)
         try Task.checkCancellation()
         keepReview = true
-        return FullBackupReview(contents, counts: counts, credentials: state.credentials.count, encrypted: encrypted, workspace: work)
+        let review = FullBackupReview(contents, counts: counts, credentials: state.credentials.count, encrypted: encrypted, workspace: work)
+        review.preservesCredentials = state.keepExistingCredentials == true
+        return review
     }
 
     func schedule(_ review: FullBackupReview) throws {
@@ -234,7 +241,8 @@ struct FullBackupRestore {
         }
         let incoming = try FullBackupState.read(pending.appendingPathComponent("state.plist"))
         try FullBackupLocations.privateDirectory(previous)
-        try settings.capture().write(to: previous.appendingPathComponent("state.plist"))
+        let local = try settings.capture()
+        try local.write(to: previous.appendingPathComponent("state.plist"))
         let existed = try names.filter { try BackupFiles.info(folders[$0]!) != nil }
         try JSONEncoder().encode(existed).write(to: journal, options: .atomic)
         do {
@@ -249,7 +257,7 @@ struct FullBackupRestore {
                     try fm.moveItem(at: staged, to: target)
                 }
             }
-            try settings.replace(incoming)
+            try settings.replace(incoming.applyingCredentials(from: local))
             try Data().write(to: committed, options: .atomic)
         } catch {
             try rollBack(names, folders: folders)

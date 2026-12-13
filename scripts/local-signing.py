@@ -108,6 +108,23 @@ def save_pin(fingerprint, replacing):
                 Path(out.name).unlink(missing_ok=True)
 
 
+def verify_release_protections(app, fingerprint):
+    for path in [app, *(app / "Contents/XPCServices").glob("*.xpc")]:
+        forbidden = ["get-task-allow", "cs.debugger", "cs.allow-dyld-environment-variables",
+                     "cs.disable-executable-page-protection", "cs.allow-unsigned-executable-memory"]
+        if path != app:
+            forbidden.append("cs.disable-library-validation")
+        rules = " and ".join(f'! (entitlement["com.apple.security.{key}"] exists)' for key in forbidden)
+        subprocess.run(["/usr/bin/codesign", "--verify", "-R=" + rules, path], check=True)
+        details = subprocess.check_output(["/usr/bin/codesign", "-dv", path], stderr=subprocess.STDOUT, text=True)
+        if "(runtime)" not in details:
+            raise ValueError(f"{path.name} is missing Hardened Runtime.")
+    if fingerprint != "-":
+        for framework in (app / "Contents/Frameworks").glob("*.framework"):
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict",
+                            f'-R=certificate leaf = H"{fingerprint}"', framework], check=True)
+
+
 def verify(app, fingerprint, bundle_id):
     if bundle_id not in (BUNDLE_ID, BUNDLE_ID + ".dev"):
         raise ValueError(f"Unexpected VoiceInk bundle identifier: {bundle_id}")
@@ -120,6 +137,8 @@ def verify(app, fingerprint, bundle_id):
             raise ValueError("A full certificate fingerprint is required for verification.")
         requirement += f' and certificate leaf = H"{fingerprint}"'
     subprocess.run(["/usr/bin/codesign", "--verify", "-R=" + requirement, app], check=True)
+    if bundle_id == BUNDLE_ID:
+        verify_release_protections(app, fingerprint)
     if fingerprint == "-":
         return
     details = subprocess.check_output(["/usr/bin/codesign", "-d", "-r-", app], stderr=subprocess.STDOUT, text=True)

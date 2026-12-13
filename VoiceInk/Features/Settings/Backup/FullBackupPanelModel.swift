@@ -29,6 +29,7 @@ final class FullBackupPanelModel: ObservableObject {
     @Published private var operation: Task<Void, Never>?
     var busy: Bool { operation != nil }
 
+    let vaultSession = BackupVaultSession()
     private let restore: FullBackupRestore
     private let uploads: WebDAVUploadStore
 
@@ -50,13 +51,29 @@ final class FullBackupPanelModel: ObservableObject {
             defer { operation = nil; progress = nil }
             do { try await action() }
             catch {
+                vaultSession.clear()
                 if Task.isCancelled { status = backupText("Canceled") } else { report(error) }
             }
         }
     }
 
-    func cancel() { operation?.cancel() }
-    func clearListing() { entries = []; if !busy { status = "" } }
+    func cancel() { vaultSession.clear(); operation?.cancel() }
+
+    func vaultSecrets(_ need: BackupVault.Need, login: BackupServerLogin, reference: String,
+                      listing: Bool = false, preview: Bool = false) async throws -> BackupVault.Secrets {
+        status = "正在等待 1Password 授权…"
+        return try await vaultSession.access(need, login: login, reference: reference,
+                                             listing: listing, preview: preview)
+    }
+
+    func saveInVault(login: BackupServerLogin, password: String) async throws -> String {
+        vaultSession.clear()
+        status = "正在创建 1Password 备份条目…"
+        let ref = try await BackupVault().create(login: login, backupPassword: password)
+        status = "已在 1Password 中创建「VoiceInk 备份」。"
+        return ref
+    }
+    func clearListing() { vaultSession.clear(); entries = []; if !busy { status = "" } }
     func clearReview() { review = nil; reviewingName = ""; status = "" }
     func report(_ error: Error) { failed = true; status = error.localizedDescription }
 
@@ -103,7 +120,10 @@ final class FullBackupPanelModel: ObservableObject {
         let store = restore
         let packing = stage(backupText("Collecting settings, history, recordings and models…"))
         try await backupWorker {
-            try FullBackupArchive(locations: store.locations).write(to: zip, scratch: work, state: store.settings.capture(), progress: packing)
+            let state = try store.settings.capture()
+            try FullBackupArchive(locations: store.locations).write(
+                to: zip, scratch: work, state: password == nil ? state.withoutCredentials() : state, progress: packing
+            )
         }
         let file: URL
         if let password {

@@ -107,7 +107,7 @@ class AudioTranscriptionManager: ObservableObject {
                         item.status = .pending
                         break
                     }
-                    logger.error("Transcription error: \(error, privacy: .public)")
+                    logger.error("Transcription error: \(error, privacy: .private)")
                     item.status = .failed(message: error.localizedDescription)
                 }
             }
@@ -208,6 +208,7 @@ class AudioTranscriptionManager: ObservableObject {
         }
         try Task.checkCancellation()
         let transcriptionDuration = Date().timeIntervalSince(transcriptionStart)
+        let modelOutput = text
         text = TranscriptionOutputFilter.filter(text, language: transcriptionConfiguration.language)
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         text = try await vocabulary.correctTranscription(text)
@@ -250,6 +251,7 @@ class AudioTranscriptionManager: ObservableObject {
                 return Transcription(
                     text: cleanedText,
                     duration: duration,
+                    rawText: modelOutput,
                     enhancedText: enhancementResult.text,
                     transcriptionModelName: currentModel.displayName,
                     aiEnhancementModelName: enhancementConfiguration.modelName
@@ -270,6 +272,7 @@ class AudioTranscriptionManager: ObservableObject {
                 return Transcription(
                     text: cleanedText,
                     duration: duration,
+                    rawText: modelOutput,
                     enhancedText: failureMessage,
                     transcriptionModelName: currentModel.displayName,
                     aiEnhancementModelName: enhancementConfiguration.modelName
@@ -284,6 +287,7 @@ class AudioTranscriptionManager: ObservableObject {
             return Transcription(
                 text: cleanedText,
                 duration: duration,
+                rawText: modelOutput,
                 transcriptionModelName: currentModel.displayName,
                 promptName: nil,
                 transcriptionDuration: transcriptionDuration,

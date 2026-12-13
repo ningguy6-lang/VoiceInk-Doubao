@@ -1,8 +1,16 @@
 import Foundation
 import os
 
+/// A mode without an override follows the shared gesture. The backup key already
+/// has its own gesture selection, so it only needs an optional timing override.
+struct RecordingGestureOverride: Codable, Equatable {
+    var mode: RecordingShortcutManager.Mode?
+    var doubleTap: RecordingDoubleTapSettings
+}
+
 enum ShortcutStore {
     static let shortcutDidChange = Notification.Name("ShortcutStoreShortcutDidChange")
+    static let timingDidChange = Notification.Name("ShortcutStoreTimingDidChange")
 
     private struct CacheState {
         var resolvedShortcuts: [ShortcutAction: Shortcut?] = [:]
@@ -12,6 +20,34 @@ enum ShortcutStore {
     /// Shortcut lookups execute inside SwiftUI view bodies and global event-tap refreshes;
     /// caching resolved entries avoids repeated UserDefaults reads and JSON decoding.
     private static let cache = OSAllocatedUnfairLock(initialState: CacheState())
+
+    private static func gestureKey(_ action: ShortcutAction) -> String {
+        "RecordingGesture_\(action.storageName)"
+    }
+
+    static func gesture(for action: ShortcutAction) -> RecordingGestureOverride? {
+        guard let data = UserDefaults.standard.data(forKey: gestureKey(action)) else { return nil }
+        return try? JSONDecoder().decode(RecordingGestureOverride.self, from: data)
+    }
+
+    static func setGesture(_ gesture: RecordingGestureOverride?, for action: ShortcutAction) {
+        switch action {
+        case .mode, .secondaryRecording: break
+        default: return
+        }
+        let previous = self.gesture(for: action)
+        guard previous != gesture else { return }
+        if let gesture {
+            guard shortcut(for: action) != nil, let data = try? JSONEncoder().encode(gesture) else { return }
+            UserDefaults.standard.set(data, forKey: gestureKey(action))
+        } else {
+            UserDefaults.standard.removeObject(forKey: gestureKey(action))
+        }
+        // Timing is read on the next key press. Only a change in gesture type needs
+        // to rebuild the event-tap bindings or update the home card.
+        let name = previous?.mode == gesture?.mode ? timingDidChange : shortcutDidChange
+        NotificationCenter.default.post(name: name, object: action)
+    }
 
     static func rawShortcut(for action: ShortcutAction) -> Shortcut? {
         guard let data = shortcutData(for: action) else { return nil }
@@ -66,6 +102,7 @@ enum ShortcutStore {
                 ShortcutDiagnostics.storageError(action: action, operation: "encode")
             }
             UserDefaults.standard.removeObject(forKey: action.userDefaultsKey)
+            UserDefaults.standard.removeObject(forKey: gestureKey(action))
             UserDefaults.standard.set(true, forKey: clearedUserDefaultsKey(for: action))
             ShortcutMigration.removeLegacyCustomRecordingShortcut(for: action)
             ShortcutMigration.removeLegacyKeyboardShortcut(for: action)
@@ -103,6 +140,7 @@ enum ShortcutStore {
         }
 
         UserDefaults.standard.removeObject(forKey: action.userDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: gestureKey(action))
         UserDefaults.standard.removeObject(forKey: clearedUserDefaultsKey(for: action))
         ShortcutMigration.removeLegacyCustomRecordingShortcut(for: action)
         ShortcutMigration.removeLegacyKeyboardShortcut(for: action)

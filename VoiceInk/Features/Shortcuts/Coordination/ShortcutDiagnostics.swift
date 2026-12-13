@@ -46,11 +46,15 @@ enum ShortcutDiagnostics {
     private static let captureAction = OSAllocatedUnfairLock<ShortcutAction?>(initialState: nil)
 
     @MainActor static func logSessionStart() {
-        notice("diagnostics schema=4 processID=\(ProcessInfo.processInfo.processIdentifier) version=\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown") build=\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown") inputTrace=shortcut-monitors")
+        notice("diagnostics schema=5 processID=\(ProcessInfo.processInfo.processIdentifier) version=\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown") build=\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown") inputTrace=shortcut-monitors")
     }
 
     @MainActor static func setCaptureAction(_ action: ShortcutAction?) {
         captureAction.withLock { $0 = action }
+    }
+
+    static var isCapturing: Bool {
+        captureAction.withLock { $0 != nil }
     }
 
     static var captureSummary: String {
@@ -84,12 +88,8 @@ enum ShortcutDiagnostics {
     }
 
     @MainActor static func environmentSummary() -> String {
-        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         let secureInput = IsSecureEventInputEnabled()
-        // Secure Input ownership is advisory.
-        let reportedPID = secureInput ? (session?["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value : nil
-        let reportedOwner = reportedPID.flatMap { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier }
-        return "accessibility=\(AXIsProcessTrusted()) listenAccess=\(CGPreflightListenEventAccess()) postAccess=\(CGPreflightPostEventAccess()) secureInput=\(secureInput) reportedSecureInputPID=\(reportedPID.map { String($0) } ?? "unknown") reportedSecureInputApp=\(reportedOwner ?? "unknown") sessionAllowsInput=\(UserSessionInputPolicy.allowsShortcutHandling)"
+        return "accessibility=\(AXIsProcessTrusted()) controlPermission=\(ControlPermission.diagnosticValue) listenAccess=\(CGPreflightListenEventAccess()) postAccess=\(CGPreflightPostEventAccess()) secureInput=\(secureInput) sessionAllowsInput=\(UserSessionInputPolicy.allowsShortcutHandling)"
     }
 
     @MainActor static func healthReport() -> String {
@@ -97,6 +97,6 @@ enum ShortcutDiagnostics {
         let lines = monitors.keys.sorted().compactMap { owner in
             monitors[owner]?.value.map { "[\(owner)] \($0.diagnosticSummary)" }
         }
-        return (["Diagnostics: schema=4 processID=\(ProcessInfo.processInfo.processIdentifier) capture=\(captureSummary)", "Environment: \(environmentSummary())", "Recording: \(recordingContext?() ?? "unavailable")"] + lines).joined(separator: "\n")
+        return (["Diagnostics: schema=5 processID=\(ProcessInfo.processInfo.processIdentifier) capture=\(captureSummary)", "Environment: \(environmentSummary())", "Recording: \(recordingContext?() ?? "unavailable")"] + lines).joined(separator: "\n")
     }
 }

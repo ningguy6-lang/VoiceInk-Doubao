@@ -51,31 +51,31 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "VoiceInk muss mit Ihrem Browser interagieren, um die aktuelle Website zu erkennen und website-spezifische Konfigurationen anzuwenden."
+            "value" : "VoiceInk prüft die Browser-URL für Websiteregeln und erstellt nach Ihrer Bestätigung eine Erinnerung in der App „Erinnerungen“."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "new",
-            "value" : "VoiceInk needs to interact with your browser to detect the current website for applying website-specific configurations."
+            "value" : "VoiceInk checks browser URLs for website rules and adds reminders to Reminders when you confirm a voice reminder."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "VoiceInk 需要与浏览器交互以检测当前网站，从而应用针对特定网站的配置。"
+            "value" : "VoiceInk 根据你设置的网站规则读取浏览器网址，或在你确认添加语音提醒后操作「提醒事项」。"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "VoiceInk doit interagir avec votre navigateur pour détecter le site Web actuel afin d'appliquer des configurations spécifiques au site Web."
+            "value" : "VoiceInk consulte l’URL du navigateur pour appliquer vos règles et ajoute un rappel dans Rappels après votre confirmation."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "VoiceInkは、開いているウェブサイトに応じた設定を適用するためにブラウザと連携する必要があります。"
+            "value" : "VoiceInk はサイト別の設定のためにブラウザの URL を確認し、音声リマインダーを確認した後に「リマインダー」に項目を追加します。"
           }
         }
       }
@@ -148,41 +148,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VoiceInkは、文字起こし用の音声を録音するためにマイクへのアクセスが必要です。"
-          }
-        }
-      }
-    },
-    "NSScreenCaptureUsageDescription" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "VoiceInk benötigt Zugriff auf die Bildschirmaufnahme, um Kontext von Ihrem Bildschirm für eine höhere Transkriptionsgenauigkeit zu erfassen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "VoiceInk needs screen recording access to understand context from your screen for improved transcription accuracy."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "VoiceInk 需要屏幕录制权限以理解屏幕上的上下文，提高转录准确性。"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "VoiceInk a besoin d'un accès à l'enregistrement d'écran pour comprendre le contexte de votre écran afin d'améliorer la précision de la transcription."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "VoiceInkは、文字起こしの精度を高めるために画面の内容を理解する画面収録アクセス権が必要です。"
           }
         }
       }

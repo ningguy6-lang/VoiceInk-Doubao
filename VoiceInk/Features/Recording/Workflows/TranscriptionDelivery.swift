@@ -14,6 +14,8 @@ final class TranscriptionDelivery {
         let responseError: String?
         let isAssistantFollowUp: Bool
         let sendAfterPaste: Bool
+        let scriptSession: ScriptDeliverySession
+        let scriptProposal: ScriptProposal?
     }
 
     struct Actions {
@@ -35,9 +37,18 @@ final class TranscriptionDelivery {
             return
         }
 
-        if request.output.outputMode == .respond,
-            request.responseConfig != nil || request.responseError != nil
-        {
+        if request.output.outputMode == .respond {
+            // A missing model must not turn a private question into text sent
+            // to the foreground application.
+            if request.responseConfig == nil {
+                actions.setState(.idle)
+                SoundManager.shared.playStopSound()
+                await actions.dismiss()
+                NotificationManager.shared.showNotification(
+                    title: request.responseError ?? "未生成回复，请检查 AI 配置。", type: .warning
+                )
+                return
+            }
             await deliverResponse(request, actions: actions)
             return
         }
@@ -48,7 +59,10 @@ final class TranscriptionDelivery {
         }
 
         if request.output.outputMode == .customCommand {
-            await deliverCustomCommand(request, actions: actions)
+            actions.setState(.idle)
+            SoundManager.shared.playStopSound()
+            await actions.dismiss()
+            ScriptDeliveryCoordinator.submit(request)
             return
         }
 
@@ -93,7 +107,7 @@ final class TranscriptionDelivery {
         await actions.dismiss()
 
         if let responseError = item.responseError {
-            logger.error("Voice command skipped because AI generation failed: \(responseError, privacy: .public)")
+            logger.error("Voice command skipped because AI generation failed: \(responseError, privacy: .private)")
             return
         }
 
@@ -114,189 +128,34 @@ final class TranscriptionDelivery {
         logger.notice(
             "Presenting voice command confirmation shell=\(proposal.shell.rawValue, privacy: .public) risk=\(proposal.effectiveAssessment.level.rawValue, privacy: .public) chars=\(proposal.command.count, privacy: .public)"
         )
-        VoiceCommandConfirmationController.shared.present(proposal: proposal)
-    }
-
-    private func deliverCustomCommand(_ item: Request, actions: Actions) async {
-        guard let text = item.text else {
-            notifyCustomCommandFailure(CustomCommandDeliveryError.noTextToDeliver)
-            SoundManager.shared.playStopSound()
-            await actions.dismiss()
-            return
-        }
-
-        guard let customCommand = item.output.customCommand,
-            customCommand.isConfigured
-        else {
-            notifyCustomCommandFailure(CustomCommandDeliveryError.commandNotConfigured)
-            SoundManager.shared.playStopSound()
-            await actions.dismiss()
-            return
-        }
-
-        let commandText = deliverableText(from: text)
-        let finishAndSendKey: FinishAndSendKey = item.sendAfterPaste ? FinishAndSendSettings.selectedKey : .none
-        SoundManager.shared.playStopSound()
-        await actions.dismiss()
-
-        Task {
-            await runCustomCommand(customCommand: customCommand, commandText: commandText, finishAndSendKey: finishAndSendKey)
-        }
-    }
-
-    private func runCustomCommand(
-        customCommand: ModeCustomCommand,
-        commandText: String,
-        finishAndSendKey: FinishAndSendKey
-    ) async {
-        let startTime = Date()
-        logger.notice("Custom command started source=\(customCommand.sourceKind.rawValue, privacy: .public)")
-
-        let timeout: TimeInterval = customCommand.sourceKind == .appleShortcut ? 30 : 15
-
-        do {
-            let result = try await CustomCommandDeliveryRunner.run(
-                customCommand: customCommand,
-                timeout: timeout,
-                context: CustomCommandDeliveryContext(transcript: commandText)
-            )
-
-            let duration = Date().timeIntervalSince(startTime)
-            let stdoutBytes = result.stdout.utf8.count
-            let stderrBytes = result.stderr.utf8.count
-
-            if !result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                logger.notice(
-                    "Custom command stdout bytes=\(stdoutBytes, privacy: .public): \(result.stdout, privacy: .public)")
-            }
-
-            if !result.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                logger.notice(
-                    "Custom command succeeded with stderr duration=\(Self.formattedDuration(duration), privacy: .public)s stdoutBytes=\(stdoutBytes, privacy: .public) stderrBytes=\(stderrBytes, privacy: .public): \(result.stderr, privacy: .public)"
-                )
-            } else {
-                logger.notice(
-                    "Custom command succeeded duration=\(Self.formattedDuration(duration), privacy: .public)s stdoutBytes=\(stdoutBytes, privacy: .public) stderrBytes=\(stderrBytes, privacy: .public)"
-                )
-            }
-
-            if customCommand.sourceKind == .appleShortcut {
-                await handleAppleShortcutResult(
-                    result,
-                    outputHandling: customCommand.appleShortcutOutputHandling,
-                    finishAndSendKey: finishAndSendKey
-                )
-            } else if finishAndSendKey.isEnabled {
-                // Let the target app finish pasting before sending.
-                try await Task.sleep(nanoseconds: 150_000_000)
-                CursorPaster.performSendKey(finishAndSendKey)
-            }
-        } catch {
-            notifyCustomCommandFailure(error, duration: Date().timeIntervalSince(startTime))
-        }
-    }
-
-    private func handleAppleShortcutResult(
-        _ result: CustomCommandDeliveryResult,
-        outputHandling: AppleShortcutOutputHandling,
-        finishAndSendKey: FinishAndSendKey
-    ) async {
-        let outputText = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        switch outputHandling {
-        case .ignore:
-            if finishAndSendKey.isEnabled {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                CursorPaster.performSendKey(finishAndSendKey)
-            }
-
-        case .pasteOutput:
-            guard !outputText.isEmpty else {
-                NotificationManager.shared.showNotification(
-                    title: "快捷指令已执行，但未返回可粘贴的文本。",
-                    type: .info,
-                    duration: 2.5
-                )
-                return
-            }
-
-            let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
-            let pastedText = outputText + (appendSpace ? " " : "")
-            let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: finishAndSendKey)
-            let pasteOutcome = await pasteTask.value
-
-            if finishAndSendKey.isEnabled && pasteOutcome.result.didPostPasteCommand {
-                try? await Task.sleep(nanoseconds: 150_000_000)
-                if let generation = pasteOutcome.autoLearnGeneration {
-                    await AutoLearnService.shared.cancelForAutoSend(generation: generation)
-                }
-                CursorPaster.performSendKey(finishAndSendKey)
-            }
-
-        case .copyOutput:
-            guard !outputText.isEmpty else {
-                NotificationManager.shared.showNotification(
-                    title: "快捷指令已执行，但未返回可复制的文本。",
-                    type: .info,
-                    duration: 2.5
-                )
-                return
-            }
-
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(outputText, forType: .string)
-            NotificationManager.shared.showNotification(
-                title: "快捷指令返回结果已复制到剪贴板",
-                type: .success,
-                duration: 2.5
-            )
-        }
-    }
-
-    private func notifyCustomCommandFailure(_ error: Error, duration: TimeInterval? = nil) {
-        let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        if let duration {
-            logger.error(
-                "Custom command failed duration=\(Self.formattedDuration(duration), privacy: .public)s: \(message, privacy: .public)"
-            )
-        } else {
-            logger.error("Custom command failed: \(message, privacy: .public)")
-        }
-        NotificationManager.shared.showNotification(
-            title: message,
-            type: .error,
-            duration: 5.0
-        )
-    }
-
-    private static func formattedDuration(_ duration: TimeInterval) -> String {
-        String(format: "%.3f", duration)
+        guard !Task.isCancelled, item.scriptSession.isCurrent else { return }
+        VoiceCommandConfirmationController.shared.present(proposal: proposal, session: item.scriptSession)
     }
 
     private func paste(_ text: String, sendKey: FinishAndSendKey, actions: Actions) async {
-        let textToPaste = deliverableText(from: text)
-        let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
-        let pastedText = textToPaste + (appendSpace ? " " : "")
         actions.setState(.idle)
         SoundManager.shared.playStopSound()
         await actions.dismiss()
 
-        let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey)
+        let appendSpace = UserDefaults.standard.bool(forKey: "AppendTrailingSpace")
+        guard let pastedText = Self.pasteText(text, appendSpace: appendSpace) else { return }
+        let pasteTask = CursorPaster.startPasteAtCursor(pastedText, sendKey: sendKey, transcriptionOnFailure: text)
 
         Task { @MainActor in
             let pasteOutcome = await pasteTask.value
 
-            if sendKey.isEnabled && pasteOutcome.result.didPostPasteCommand {
+            if sendKey.isEnabled && pasteOutcome.canSend {
                 try? await Task.sleep(nanoseconds: 75_000_000)
                 if let generation = pasteOutcome.autoLearnGeneration {
                     await AutoLearnService.shared.cancelForAutoSend(generation: generation)
                 }
-                CursorPaster.performSendKey(sendKey)
+                if pasteOutcome.canSend { CursorPaster.performSendKey(sendKey) }
             }
         }
     }
 
-    private func deliverableText(from text: String) -> String {
-        text
+    static func pasteText(_ text: String, appendSpace: Bool) -> String? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text + (appendSpace ? " " : "")
     }
 }

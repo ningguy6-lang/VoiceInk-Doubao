@@ -46,14 +46,13 @@ class RecorderUIManager: ObservableObject, RecorderPanelPresenting {
         set { recorderPanelStyle = RecorderPanelStyle(rawValue: newValue) ?? .mini }
     }
 
-    @Published var isRecorderPanelVisible = false {
+    @Published private(set) var isRecorderPanelVisible = false {
         didSet {
             guard oldValue != isRecorderPanelVisible else { return }
             recorderPresentationID = UUID()
 
             if isRecorderPanelVisible {
                 recorderScreenSelection.reset()
-                showRecorderPanel()
             } else {
                 hideRecorderPanel()
             }
@@ -249,7 +248,12 @@ class RecorderUIManager: ObservableObject, RecorderPanelPresenting {
             }
         } else {
             isRecorderPanelVisible = true
+            let presentationID = recorderPresentationID
+            // On a successful start, toggleRecord queues CoreAudio and returns without waiting
+            // for the first audio buffer. Build the HUD while the microphone is waking up.
             await engine.toggleRecord(modeId: modeId)
+            guard isRecorderPanelVisible, recorderPresentationID == presentationID else { return }
+            showRecorderPanel()
         }
     }
 
@@ -298,9 +302,9 @@ class RecorderUIManager: ObservableObject, RecorderPanelPresenting {
     }
 
     /// Safe to read inside Combine `willSet` observers where `recordingState` has not finished updating yet.
-    var canSplitInstructionWhenRecording: Bool {
+    var supportsInRecordingCommands: Bool {
         guard let engine else { return false }
-        return engine.canSplitInstructionWhenRecording
+        return engine.supportsInRecordingCommands
     }
 
     func toggleInstructionSplit() async {
@@ -311,6 +315,11 @@ class RecorderUIManager: ObservableObject, RecorderPanelPresenting {
     func switchActiveModeDuringRecording(to modeID: UUID) {
         guard isRecorderPanelVisible, let engine else { return }
         engine.switchActiveModeDuringRecording(to: modeID)
+    }
+
+    var recordingModeIDPublisher: AnyPublisher<UUID?, Never> {
+        guard let engine else { return Just(nil).eraseToAnyPublisher() }
+        return engine.$recordingModeSelection.map(\.id).removeDuplicates().eraseToAnyPublisher()
     }
 
     var recordingStatePublisher: AnyPublisher<RecordingState, Never>? {

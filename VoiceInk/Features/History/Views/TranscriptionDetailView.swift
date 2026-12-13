@@ -75,6 +75,9 @@ struct TranscriptionDetailView: View {
         let enhancementText = transcription.historyEnhancementDetailText
 
         return VStack(alignment: .leading, spacing: 12) {
+            if presentation == .mainWindow {
+                HistoryChangesPanel(transcription: transcription)
+            }
             if let enhancementText {
                 HistoryTranscriptionTextCard(
                     text: enhancementText,
@@ -86,9 +89,12 @@ struct TranscriptionDetailView: View {
 
             HistoryTranscriptionTextCard(
                 text: transcription.text,
-                title: enhancementText == nil ? nil : "Original",
+                title: transcription.rawText != nil ? "文本处理后" : (enhancementText == nil ? nil : "Original"),
                 rendersMarkdown: rendersMarkdown
             )
+            if presentation == .mainWindow, let raw = transcription.rawText {
+                HistoryTranscriptionTextCard(text: raw, title: "识别原文", rendersMarkdown: false)
+            }
         }
     }
 
@@ -162,5 +168,73 @@ private struct HistoryTranscriptionTextCard: View {
         }
         .lineSpacing(3)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct HistoryChangesPanel: View {
+    let transcription: Transcription
+    @State private var expanded = false
+    @State private var selection = 0
+    @State private var lines: [HistoryDiffLine]?
+
+    private struct Comparison: Equatable {
+        let name: String
+        let source: String
+        let result: String
+    }
+
+    private var comparisons: [Comparison] {
+        let processed = transcription.text
+        let final = transcription.preferredHistoryText
+        var steps: [Comparison] = []
+        if let raw = transcription.rawText, raw != processed {
+            if final != processed && final != raw {
+                steps.append(.init(name: "全部改动", source: raw, result: final))
+            }
+            steps.append(.init(name: "文本处理", source: raw, result: processed))
+        }
+        if final != processed {
+            steps.append(.init(name: "AI 后处理", source: processed, result: final))
+        }
+        return steps
+    }
+
+    var body: some View {
+        let steps = comparisons
+        if let step = steps.indices.contains(selection) ? steps[selection] : steps.first {
+            DisclosureGroup(isExpanded: $expanded) {
+                if expanded {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if steps.count > 1 {
+                            Picker("比较步骤", selection: $selection) {
+                                ForEach(steps.indices, id: \.self) { i in Text(steps[i].name).tag(i) }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
+                        }
+                        if let lines {
+                            TranscriptChangesView(changes: lines)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    .padding(.top, 12)
+                    .task(id: step) {
+                        lines = nil
+                        let work = Task.detached(priority: .userInitiated) {
+                            HistoryTextDiff.lines(from: step.source, to: step.result)
+                        }
+                        let result = await work.value
+                        guard !Task.isCancelled else { return }
+                        lines = result
+                    }
+                }
+            } label: {
+                Label("对比改动", systemImage: "text.badge.checkmark")
+                    .font(.headline)
+            }
+            .padding(16)
+            .background(HistoryCardBackground(surface: AppTheme.Surface.control))
+        }
     }
 }

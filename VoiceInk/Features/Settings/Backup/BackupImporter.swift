@@ -53,6 +53,9 @@ enum BackupImporter {
                     }
 
                     ShortcutStore.setShortcut(shortcutBackup.shortcut, for: .mode(id))
+                    if let gesture = backup.modeGestures?[idString], ShortcutStore.shortcut(for: .mode(id)) == shortcutBackup.shortcut {
+                        ShortcutStore.setGesture(gesture, for: .mode(id))
+                    }
                 }
             }
 
@@ -93,7 +96,16 @@ enum BackupImporter {
         }
         if let shortcut2 = general.secondaryRecordingShortcut {
             ShortcutStore.setShortcut(shortcut2.shortcut, for: .secondaryRecording)
+            if ShortcutStore.shortcut(for: .secondaryRecording) == shortcut2.shortcut {
+                ShortcutStore.setGesture(general.secondaryDoubleTap.map {
+                    RecordingGestureOverride(mode: nil, doubleTap: $0)
+                }, for: .secondaryRecording)
+            }
             recordingShortcutManager.secondaryRecordingShortcut = .custom
+        }
+        if let timing = general.defaultDoubleTap {
+            UserDefaults.standard.set(timing.holdEnabled, forKey: RecordingDoubleTapSettings.holdKey)
+            UserDefaults.standard.set(timing.intervalTenths, forKey: RecordingDoubleTapSettings.intervalKey)
         }
         if let pasteShortcut = general.pasteLastTranscriptionShortcut {
             ShortcutStore.setShortcut(pasteShortcut.shortcut, for: .pasteLastTranscription)
@@ -186,14 +198,17 @@ enum BackupImporter {
         if let textFormattingEnabled = general.isTextFormattingEnabled {
             UserDefaults.standard.set(textFormattingEnabled, forKey: keyIsTextFormattingEnabled)
         }
-        if let restoreClipboard = general.restoreClipboardAfterPaste {
-            UserDefaults.standard.set(restoreClipboard, forKey: "restoreClipboardAfterPaste")
+        if let startVolume = general.startSoundVolume {
+            CustomSoundManager.shared.setVolume(startVolume, for: .start)
         }
-        if let clipboardDelay = general.clipboardRestoreDelay {
-            UserDefaults.standard.set(clipboardDelay, forKey: "clipboardRestoreDelay")
+        if let stopVolume = general.stopSoundVolume {
+            CustomSoundManager.shared.setVolume(stopVolume, for: .stop)
         }
-        if let method = general.pasteMethod.flatMap(PasteMethod.init(rawValue:)) {
-            PasteMethod.setCurrent(method)
+        if let keep = general.keepFailedPaste {
+            UserDefaults.standard.set(keep, forKey: "keepFailedPaste")
+        }
+        if let raw = general.pasteMethod {
+            PasteMethod.setCurrent(PasteMethod(rawValue: raw) ?? .directTyping)
         }
         if let enabled = general.smartPunctuationEnabled {
             UserDefaults.standard.set(enabled, forKey: SmartPunctuation.settingsKey)

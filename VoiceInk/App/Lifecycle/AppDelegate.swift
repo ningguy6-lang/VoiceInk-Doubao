@@ -13,6 +13,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarManager?.applyActivationPolicy()
     }
 
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard ScriptExecutionPool.shared.count > 0 else { return .terminateNow }
+        Task { @MainActor in
+            await ScriptExecutionPool.shared.shutDown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         onAppWillTerminate?()
         ProcessInfo.processInfo.enableSuddenTermination()

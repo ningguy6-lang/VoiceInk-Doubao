@@ -22,6 +22,16 @@ enum ShortcutAction: Hashable, Sendable {
         modifierFlags: [.option]
     )
 
+    /// Display, validation and the recorder all use the same order. The tenth key is 0.
+    static let recordingModeShortcuts: [Shortcut] = [
+        kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
+        kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9, kVK_ANSI_0,
+    ].map { .key(keyCode: UInt16($0), modifierFlags: [.option]) }
+
+    static func recordingModeShortcut(at index: Int) -> Shortcut? {
+        recordingModeShortcuts.indices.contains(index) ? recordingModeShortcuts[index] : nil
+    }
+
     static func effectiveSplitInstructionShortcut() -> Shortcut? {
         if let stored = ShortcutStore.shortcut(for: .splitInstruction) {
             return stored
@@ -29,7 +39,10 @@ enum ShortcutAction: Hashable, Sendable {
         guard !ShortcutStore.isShortcutCleared(for: .splitInstruction) else {
             return nil
         }
-        return defaultSplitInstructionShortcut
+        let otherActions = legacyKeyboardShortcutActions.filter { $0 != .splitInstruction }
+            + ModeManager.shared.enabledConfigurations.map { .mode($0.id) }
+        return otherActions.contains { ShortcutStore.shortcut(for: $0)?.conflicts(with: defaultSplitInstructionShortcut) == true }
+            ? nil : defaultSplitInstructionShortcut
     }
 
     var userDefaultsKey: String {

@@ -43,6 +43,8 @@ struct MenuBarView: View {
                 showMainWindowAndNavigate(to: .modes)
             }
 
+            RunningCommandsMenu()
+
             Button("打开 / 隐藏录音悬浮条") {
                 recorderUIManager.handleToggleRecorderPanelNotification()
             }
@@ -72,7 +74,7 @@ struct MenuBarView: View {
                     showMainWindowAndNavigate(to: .modes)
                 }
 
-                Button("管理快捷键…") {
+                Button("通用快捷键…") {
                     showMainWindowAndNavigate(to: .shortcuts)
                 }
 

@@ -6,6 +6,7 @@ struct HistorySettingsPanel: View {
 
     let onClose: () -> Void
 
+    @AppStorage(Transcription.rawHistoryKey) private var saveRawHistory = false
     @AppStorage(CleanupSettingsKeys.isTranscriptionCleanupEnabled) private var isTranscriptionCleanupEnabled = false
     @AppStorage(CleanupSettingsKeys.transcriptionRetentionMinutes) private var transcriptionRetentionMinutes = 24 * 60
     @AppStorage(CleanupSettingsKeys.isAudioCleanupEnabled) private var isAudioCleanupEnabled = false
@@ -37,6 +38,11 @@ struct HistorySettingsPanel: View {
                 }
 
                 Section {
+                    Toggle("保留识别原文以对比改动", isOn: $saveRawHistory)
+                        .disabled(isTranscriptionCleanupEnabled && transcriptionRetentionMinutes == 0)
+                    Text("默认关闭。开启后，清洗前的原文仅在有改动时随新记录保存，也会进入完整备份。关闭不会删除已有原文，可通过删除历史记录一并清除。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Toggle("Auto-delete Transcript History", isOn: $isTranscriptionCleanupEnabled)
 
                     if isTranscriptionCleanupEnabled {

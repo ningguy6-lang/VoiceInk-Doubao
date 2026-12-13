@@ -1,5 +1,4 @@
 import Foundation
-import NaturalLanguage
 import os
 
 /// An immutable vocabulary snapshot for a transcription or enhancement request.
@@ -8,10 +7,10 @@ struct RecordingVocabulary: Sendable {
 
     let terms: [String]
 
-    init(savedTerms: [String] = [], screenNames: [String] = []) {
+    init(savedTerms: [String] = []) {
         var seen = Set<String>()
         // Saved spellings win collisions and retain priority when providers limit hints.
-        terms = (savedTerms + screenNames).compactMap { value in
+        terms = savedTerms.compactMap { value in
             let term = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             let key = term.precomposedStringWithCanonicalMapping.lowercased()
             guard !term.isEmpty, seen.insert(key).inserted else { return nil }
@@ -57,32 +56,5 @@ struct RecordingVocabulary: Sendable {
         }
         try Task.checkCancellation()
         return output
-    }
-
-    /// Uses only the system name tagger; no downloaded model or custom name rules.
-    static func screenNames(in text: String, language: String?) -> [String] {
-        guard !text.isEmpty else { return [] }
-        let tagger = NLTagger(tagSchemes: [.nameType])
-        tagger.string = text
-        if let language, !language.isEmpty, language != "auto",
-            let code = Locale(identifier: language).language.languageCode?.identifier
-        {
-            let tagLanguage = NLLanguage(rawValue: code)
-            if NLTagger.availableTagSchemes(for: .word, language: tagLanguage).contains(.nameType) {
-                tagger.setLanguage(tagLanguage, range: text.startIndex..<text.endIndex)
-            }
-        }
-        var names: [String] = []
-        tagger.enumerateTags(
-            in: text.startIndex..<text.endIndex, unit: .word, scheme: .nameType,
-            options: [.omitWhitespace, .omitPunctuation, .joinNames]
-        ) { tag, range in
-            guard !Task.isCancelled else { return false }
-            if tag == .personalName || tag == .organizationName || tag == .placeName {
-                names.append(String(text[range]))
-            }
-            return true
-        }
-        return names
     }
 }

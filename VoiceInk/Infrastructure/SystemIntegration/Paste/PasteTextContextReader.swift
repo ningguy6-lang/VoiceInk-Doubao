@@ -14,7 +14,7 @@ final class PasteTextContextReader: @unchecked Sendable {
     func read(processID: pid_t) async -> Snapshot? {
         await withCheckedContinuation { continuation in
             queue.async {
-                guard AXIsProcessTrusted(), processID != ProcessInfo.processInfo.processIdentifier else {
+                guard ControlPermission.isGranted, processID != ProcessInfo.processInfo.processIdentifier else {
                     continuation.resume(returning: nil)
                     return
                 }

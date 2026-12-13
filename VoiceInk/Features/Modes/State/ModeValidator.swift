@@ -7,6 +7,7 @@ enum ModeValidationError: Error, Identifiable {
     case missingEnhancementModel
     case missingAIProviderForWorkflow(String)
     case emptyCustomCommand
+    case scriptParameters(String)
     case missingScriptFile(String)
     case duplicateName(String)
     case duplicateAppTrigger(String, String)  // (app name, existing mode name)
@@ -19,6 +20,7 @@ enum ModeValidationError: Error, Identifiable {
         case .missingEnhancementModel: return "missingEnhancementModel"
         case .missingAIProviderForWorkflow: return "missingAIProviderForWorkflow"
         case .emptyCustomCommand: return "emptyCustomCommand"
+        case .scriptParameters: return "scriptParameters"
         case .missingScriptFile: return "missingScriptFile"
         case .duplicateName: return "duplicateName"
         case .duplicateAppTrigger: return "duplicateAppTrigger"
@@ -38,6 +40,8 @@ enum ModeValidationError: Error, Identifiable {
             return "「\(workflowTitle)」需要先在「模型中心」连接通用大语言模型（如 DeepSeek、OpenAI、Gemini、Ollama 等）。"
         case .emptyCustomCommand:
             return "请先选择快捷指令、本地脚本文件，或填写要执行的脚本代码。"
+        case .scriptParameters(let message):
+            return message
         case .missingScriptFile(let path):
             return "所选脚本文件不存在：\(path)"
         case .duplicateName(let name):
@@ -62,6 +66,20 @@ struct ModeValidator {
         mode: ConfigurationMode,
         connectedAIProviders: [AIProvider]? = nil
     ) -> [ModeValidationError] {
+        validateSettings(config: config, mode: mode, connectedAIProviders: connectedAIProviders) + Self.fileErrors(config)
+    }
+
+    static func fileErrors(_ config: ModeConfig) -> [ModeValidationError] {
+        guard config.outputMode == .customCommand, config.activeActionLibrary == nil,
+              let command = config.customCommand, command.sourceKind == .scriptFile,
+              let path = command.trimmedScriptFilePath else { return [] }
+        let url = URL(fileURLWithPath: NSString(string: path).expandingTildeInPath).resolvingSymlinksInPath()
+        return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true ? [] : [.missingScriptFile(path)]
+    }
+
+    func validateSettings(
+        config: ModeConfig, mode: ConfigurationMode, connectedAIProviders: [AIProvider]?
+    ) -> [ModeValidationError] {
         var errors: [ModeValidationError] = []
 
         if config.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -77,7 +95,7 @@ struct ModeValidator {
             let resolvedProvider = config.selectedAIProvider.flatMap(AIProvider.init(rawValue:))
                 ?? connectedAIProviders.first
             let isProviderConnected = resolvedProvider.map { connectedAIProviders.contains($0) } ?? false
-            let hasGeneralLLM = !connectedAIProviders.filter { $0 != .voiceInkRefine }.isEmpty
+            let hasGeneralLLM = connectedAIProviders.contains { $0 != .voiceInkRefine }
             if !isProviderConnected
                 || (workflow.requiresGeneralLLM && (!hasGeneralLLM || resolvedProvider == .voiceInkRefine))
             {
@@ -95,15 +113,24 @@ struct ModeValidator {
         }
 
         if config.outputMode == .customCommand {
-            if let customCommand = config.customCommand, customCommand.isConfigured {
-                if customCommand.sourceKind == .scriptFile,
-                    let path = customCommand.trimmedScriptFilePath
-                {
-                    let expandedPath = NSString(string: path).expandingTildeInPath
-                    var isDir: ObjCBool = false
-                    if !FileManager.default.fileExists(atPath: expandedPath, isDirectory: &isDir) || isDir.boolValue {
-                        errors.append(.missingScriptFile(path))
-                    }
+            let library = config.activeActionLibrary
+            if library != nil || config.customCommand?.parameterSchema != nil {
+                let provider = config.selectedAIProvider.flatMap(AIProvider.init(rawValue:))
+                if !config.isAIEnhancementEnabled || provider == nil || provider == .voiceInkRefine ||
+                    (connectedAIProviders.map { providers in !providers.contains(where: { $0 == provider }) } ?? false) {
+                    let feature = library == nil ? "AI 提取参数" : "智能动作"
+                    errors.append(.scriptParameters("请为「\(feature)」选择已连接的通用大模型。"))
+                }
+            }
+            if let library {
+                // Allow switching off or removing the last action in an existing mode.
+                // An empty library is inert and must never fall back to an older script.
+                if let problem = library.problem, mode.isAdding || !library.enabled.isEmpty {
+                    errors.append(.scriptParameters(problem))
+                }
+            } else if let customCommand = config.customCommand, customCommand.isConfigured {
+                if let problem = customCommand.parameterProblem {
+                    errors.append(.scriptParameters(problem))
                 }
             } else {
                 errors.append(.emptyCustomCommand)

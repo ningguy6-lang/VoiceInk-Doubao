@@ -24,6 +24,7 @@ struct ModeIconPickerView: View {
     @StateObject private var emojiManager = EmojiManager.shared
     @Binding var selectedIcon: ModeIcon
     @Binding var isPresented: Bool
+    var restoreAutomaticIcon: (() -> Void)? = nil
 
     @State private var newEmojiText: String = ""
     @State private var isAddingCustomEmoji = false
@@ -58,6 +59,16 @@ struct ModeIconPickerView: View {
 
     var body: some View {
         VStack(spacing: 12) {
+            if let restoreAutomaticIcon {
+                Button {
+                    restoreAutomaticIcon()
+                    isPresented = false
+                } label: {
+                    Label("恢复自动图标", systemImage: "arrow.counterclockwise")
+                }
+                .buttonStyle(.link)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(symbolOptions, id: \.self) { symbol in

@@ -6,7 +6,7 @@ import SwiftUI
 
 struct ModePipelineEditorView: View {
     let mode: ConfigurationMode
-    let modeManager: ModeManager
+    @ObservedObject var modeManager: ModeManager
     let onCreated: (ModeConfig) -> Void
     let onCancelCreation: () -> Void
     let onDuplicate: (UUID) -> Void
@@ -16,14 +16,18 @@ struct ModePipelineEditorView: View {
     @EnvironmentObject private var aiService: AIService
     @EnvironmentObject private var transcriptionModelManager: TranscriptionModelManager
     @EnvironmentObject private var modeWarmupStore: ModeFormWarmupStore
-    @EnvironmentObject private var recordingShortcutManager: RecordingShortcutManager
+    @AppStorage("primaryRecordingShortcutMode") private var defaultGesture = RecordingShortcutManager.Mode.hybrid
+    @EnvironmentObject private var navigation: MainWindowNavigation
 
-    @State private var draft: ModeConfigDraft
-    @State private var hasPrepared = false
-    @State private var autoSaveTask: Task<Void, Never>?
+    @State private var editing: ModeEditorSession
     @State private var didCreateNewMode = false
-    @State private var savedPulse = false
 
+    private var draft: ModeConfigDraft {
+        get { editing.draft }
+        nonmutating set { editing.draft = newValue }
+    }
+
+    @State private var retainedSchema = ScriptParameterSchema.reminder
     @State private var isShowingIconPicker = false
     @State private var isShowingTriggerPicker = false
     @State private var triggerSearchText = ""
@@ -31,12 +35,11 @@ struct ModePipelineEditorView: View {
     @State private var isShowingDeleteConfirmation = false
     @State private var isShowingDefaultModeDeleteAlert = false
     @State private var validationErrors: [ModeValidationError] = []
-    @State private var cachedValidationErrors: [ModeValidationError] = []
     @State private var showValidationAlert = false
     @State private var promptEditorMode: PromptEditorView.Mode?
     @State private var promptEditorID = UUID()
     @State private var shortcutRefreshToken = 0
-    @FocusState private var isNameFieldFocused: Bool
+    @State private var isShowingNameEditor = false
 
     init(
         mode: ConfigurationMode,
@@ -52,7 +55,7 @@ struct ModePipelineEditorView: View {
         self.onCancelCreation = onCancelCreation
         self.onDuplicate = onDuplicate
         self.onDelete = onDelete
-        _draft = State(initialValue: ModeConfigDraft(mode: mode, modeManager: modeManager))
+        _editing = State(initialValue: ModeEditorSession(mode: mode, manager: modeManager))
     }
 
     // MARK: - Derived State
@@ -99,7 +102,7 @@ struct ModePipelineEditorView: View {
     }
 
     private var availableAIProvidersForCurrentWorkflow: [AIProvider] {
-        currentWorkflow.requiresGeneralLLM ? generalLLMProviderOptions : allAIProviderOptions
+        (currentWorkflow.requiresGeneralLLM || draft.usesScriptParameters || draft.usesActionLibrary) ? generalLLMProviderOptions : allAIProviderOptions
     }
 
     private var configuredSelectedAIProvider: AIProvider? {
@@ -108,7 +111,7 @@ struct ModePipelineEditorView: View {
         if let providerName = draft.selectedAIProvider {
             selectedProvider = AIProvider(rawValue: providerName)
         } else {
-            selectedProvider = options.first
+            selectedProvider = (draft.usesScriptParameters || draft.usesActionLibrary) ? nil : options.first
         }
 
         guard let selectedProvider,
@@ -126,18 +129,10 @@ struct ModePipelineEditorView: View {
             || !draft.triggerWords.isEmpty
     }
 
-    private func computeValidationErrors() -> [ModeValidationError] {
-        let candidate = buildCandidateConfig()
-        let validator = ModeValidator(modeManager: modeManager)
-        return validator.validateForSave(
-            config: candidate,
-            mode: mode,
-            connectedAIProviders: warmupSnapshot.connectedAIProviders
-        )
-    }
-
-    private func refreshCachedValidationErrors() {
-        cachedValidationErrors = computeValidationErrors()
+    private func refreshValidation() {
+        guard editing.prepared else { return }
+        editing.validate(providers: warmupSnapshot.connectedAIProviders)
+        editing.schedule { [modeWarmupStore] in modeWarmupStore.snapshot.connectedAIProviders }
     }
 
     private var boundModeShortcut: Shortcut? {
@@ -149,17 +144,25 @@ struct ModePipelineEditorView: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let availableWidth = max(680, proxy.size.width - 40)
-            let usesThreeColumns = availableWidth >= 860
-
+            let width = proxy.size.width - 40
+            let leftColumn = min(414, max(316, width * 0.40))
+            let rightColumn = width - leftColumn - 16
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
                     identityHeaderBar
-
-                    if usesThreeColumns {
-                        threeColumnPipeline(availableWidth: availableWidth)
+                    if width >= 675 {
+                        HStack(alignment: .top, spacing: 16) {
+                            triggerStageCard.frame(width: leftColumn)
+                            VStack(spacing: 14) {
+                                ModeRecognitionCard(draft: $editing.draft, warmupSnapshot: warmupSnapshot)
+                                postProcessingStageCard(cardWidth: rightColumn)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
                     } else {
-                        twoRowPipeline
+                        triggerStageCard
+                        ModeRecognitionCard(draft: $editing.draft, warmupSnapshot: warmupSnapshot)
+                        postProcessingStageCard(cardWidth: width)
                     }
                 }
                 .padding(.horizontal, 20)
@@ -168,22 +171,25 @@ struct ModePipelineEditorView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
+        .preference(key: ModePreviewKey.self, value: mode.isAdding ? nil :
+            ModeEditorPreview(draft: draft, isUnsaved: hasUnsavedErrors))
         .onAppear(perform: prepareEditor)
         .onDisappear(perform: handleDisappear)
         .onChange(of: draft) { _, _ in
-            guard hasPrepared else { return }
+            guard editing.prepared else { return }
             draft.applyOutputInvariants()
-            refreshCachedValidationErrors()
-            if !mode.isAdding {
-                scheduleAutoSave()
-            }
+            refreshValidation()
         }
+        .onChange(of: storedConfig?.isDefault) { _, value in
+            guard let value, !mode.isAdding else { return }
+            editing.syncDefault(value)
+        }
+        .onChange(of: modeManager.configurationRevision) { _, _ in refreshValidation() }
         .onChange(of: draft.selectedAIProvider) { _, _ in
             applyVoiceInkRefineRulesIfNeeded()
         }
         .onChange(of: modeWarmupStore.snapshot.connectedAIProviders) { _, _ in
-            guard hasPrepared else { return }
-            refreshCachedValidationErrors()
+            refreshValidation()
         }
         .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { _ in
             shortcutRefreshToken += 1
@@ -243,10 +249,21 @@ struct ModePipelineEditorView: View {
 
     // MARK: - Mode Identity Header Bar
 
-    private var identityHeaderBar: some View {
-        let errors = cachedValidationErrors
+    private var hasUnsavedErrors: Bool {
+        editing.prepared && !mode.isAdding && editing.saved != draft && !editing.errors.isEmpty
+    }
 
-        return HStack(spacing: 12) {
+    private var identityHeaderBar: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            identityControls
+            if let firstError = editing.errors.first {
+                validationNotice(firstError.localizedDescription)
+            }
+        }
+    }
+
+    private var identityControls: some View {
+        HStack(spacing: 12) {
             Button {
                 isShowingIconPicker.toggle()
             } label: {
@@ -265,18 +282,42 @@ struct ModePipelineEditorView: View {
             .help("点击更换模式图标")
             .popover(isPresented: $isShowingIconPicker, arrowEdge: .bottom) {
                 ModeIconPickerView(
-                    selectedIcon: $draft.icon,
-                    isPresented: $isShowingIconPicker
+                    selectedIcon: Binding(get: { draft.icon }, set: { icon in
+                        editing.updateIdentity { $0.customIcon = icon }
+                    }),
+                    isPresented: $isShowingIconPicker,
+                    restoreAutomaticIcon: draft.customIcon == nil ? nil : {
+                        editing.updateIdentity { $0.customIcon = nil }
+                    }
                 )
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    TextField("输入模式名称", text: $draft.name)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 17, weight: .semibold))
-                        .focused($isNameFieldFocused)
-                        .frame(minWidth: 120, maxWidth: 260)
+                    Button {
+                        isShowingNameEditor = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(draft.name)
+                                .font(.system(size: 17, weight: .semibold))
+                                .lineLimit(1).truncationMode(.middle)
+                            Label("改名", systemImage: "pencil")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(WorkspaceSurface.iris)
+                                .fixedSize()
+                        }
+                        .frame(minHeight: 23)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("修改模式名称，\(draft.name)")
+                    .help("修改「\(draft.name)」的名称或恢复自动命名")
+                    .popover(isPresented: $isShowingNameEditor, arrowEdge: .bottom) {
+                        ModeNameEditor(draft: draft, modes: modeManager.configurations) { name in
+                            editing.updateIdentity { $0.customName = name }
+                            isShowingNameEditor = false
+                        }
+                    }
 
                     if mode.isAdding {
                         Text("新建草稿")
@@ -285,13 +326,6 @@ struct ModePipelineEditorView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(AppTheme.Accent.fill))
-                    } else if draft.isDefault {
-                        Text("默认模式")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(AppTheme.Surface.subtle))
                     }
                 }
 
@@ -299,15 +333,12 @@ struct ModePipelineEditorView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.head)
+                    .help(pipelineSummaryLine)
             }
-
-            Spacer(minLength: 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if mode.isAdding {
-                if let firstError = errors.first {
-                    validationStatusBadge(firstError.localizedDescription)
-                }
-
                 Button("取消") {
                     cleanupDraftShortcutIfNeeded()
                     onCancelCreation()
@@ -322,19 +353,12 @@ struct ModePipelineEditorView: View {
                 .controlSize(.regular)
                 .keyboardShortcut(.return, modifiers: .command)
             } else {
-                if let firstError = errors.first {
-                    validationStatusBadge(firstError.localizedDescription)
-
-                    Button("恢复") {
-                        revertToStoredConfig()
-                    }
-                    .controlSize(.small)
-                } else {
+                if editing.errors.isEmpty {
                     HStack(spacing: 4) {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(AppTheme.Status.positive)
-                        Text(savedPulse ? "已保存生效" : "实时生效")
+                        Text(editing.saved == draft ? "已保存" : "保存中…")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -348,7 +372,7 @@ struct ModePipelineEditorView: View {
                         Circle()
                             .fill(AppTheme.Status.positive)
                             .frame(width: 6, height: 6)
-                        Text("当前激活")
+                        Text(hasUnsavedErrors ? "当前沿用已保存设置" : "当前模式")
                             .font(.system(size: 11.5, weight: .semibold))
                     }
                     .foregroundStyle(AppTheme.Status.positive)
@@ -356,16 +380,18 @@ struct ModePipelineEditorView: View {
                     .padding(.vertical, 4)
                     .background(Capsule().fill(AppTheme.Status.positive.opacity(0.12)))
                 } else if isStoredModeEnabled, let config = storedConfig {
-                    Button("立即启用") {
+                    Button("设为当前") {
                         modeManager.setActiveConfiguration(config)
                     }
+                    .disabled(hasUnsavedErrors)
+                    .help("切换当前模式。主录音键仍按应用、网站和默认模式匹配。")
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
 
                 if !isDefaultStoredMode {
                     Toggle(
-                        "启用",
+                        isStoredModeEnabled ? "启用" : "已停用",
                         isOn: Binding(
                             get: { isStoredModeEnabled },
                             set: { enabled in
@@ -379,13 +405,12 @@ struct ModePipelineEditorView: View {
                     )
                     .toggleStyle(.switch)
                     .controlSize(.small)
-                    .labelsHidden()
                     .help(isStoredModeEnabled ? "停用此模式" : "启用此模式")
                 }
 
                 Menu {
                     Button {
-                        flushPendingAutoSaveIfValid()
+                        editing.flush(providers: warmupSnapshot.connectedAIProviders)
                         onDuplicate(draft.id)
                     } label: {
                         Label("复制模式", systemImage: "doc.on.doc")
@@ -416,442 +441,140 @@ struct ModePipelineEditorView: View {
                 .help("更多操作")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(AppMaterialCardBackground.fill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(
-                    mode.isAdding ? AppTheme.Accent.border : AppTheme.Border.card,
-                    lineWidth: mode.isAdding ? 1.2 : 1
-                )
-        )
+        .padding(.horizontal, 3)
+        .padding(.vertical, 3)
     }
 
-    private func validationStatusBadge(_ text: String) -> some View {
-        HStack(spacing: 5) {
+    private func validationNotice(_ text: String) -> some View {
+        HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10.5))
+                .foregroundStyle(AppTheme.Status.warningStrong)
+            Text(hasUnsavedErrors ? "更改未保存" : "待配置")
+                .fontWeight(.semibold)
+                .fixedSize()
             Text(text)
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if hasUnsavedErrors {
+                Button("撤销更改") { editing.revert(providers: warmupSnapshot.connectedAIProviders) }
+                    .controlSize(.small)
+                    .help("恢复上次保存的处理方式和设置")
+            }
         }
-        .foregroundStyle(AppTheme.Status.warningStrong)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .frame(maxWidth: 260, alignment: .leading)
-        .background(Capsule().fill(AppTheme.Status.warningStrong.opacity(0.12)))
-        .help(text)
+        .font(.callout)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(AppTheme.Status.warningStrong.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
     }
 
     private var pipelineSummaryLine: String {
-        let modelLabel = selectedTranscriptionModel?.displayName ?? "未选择识别模型"
-        let workflowLabel = currentWorkflow.title
-        let shortcutLabel = boundModeShortcut?.displayString ?? "未绑专属键"
-        return "\(shortcutLabel)  →  \(modelLabel)  →  \(workflowLabel)"
+        let model = selectedTranscriptionModel?.displayName ?? "未选择识别模型"
+        let preparation = draft.usesScriptParameters ? "AI 提取参数  →  " :
+            (currentWorkflow == .customScript && draft.isAIEnhancementEnabled && !draft.usesActionLibrary ? "AI 预处理  →  " : "")
+        return "\(model)  →  \(preparation)\(draft.workflowIdentity.detail)"
     }
 
-    // MARK: - Responsive Horizontal Pipeline Layouts
-
-    private func threeColumnPipeline(availableWidth: CGFloat) -> some View {
-        let connectorWidth: CGFloat = 18
-        let spacing: CGFloat = 8
-        let fixedOverhead = connectorWidth * 2 + spacing * 4
-        let usable = max(680, availableWidth - fixedOverhead)
-        let narrowColWidth = max(215, min(280, usable * 0.275))
-        let stage3Width = max(320, usable - narrowColWidth * 2)
-
-        return HStack(alignment: .top, spacing: spacing) {
-            triggerStageCard
-                .frame(width: narrowColWidth)
-
-            PipelineFlowArrow(direction: .horizontal)
-                .frame(width: connectorWidth)
-                .padding(.top, 26)
-
-            recognitionStageCard
-                .frame(width: narrowColWidth)
-
-            PipelineFlowArrow(direction: .horizontal)
-                .frame(width: connectorWidth)
-                .padding(.top, 26)
-
-            postProcessingStageCard(cardWidth: stage3Width)
-                .frame(maxWidth: .infinity)
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private var twoRowPipeline: some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                triggerStageCard
-                    .frame(maxWidth: .infinity)
-
-                PipelineFlowArrow(direction: .horizontal)
-                    .frame(width: 18)
-                    .padding(.top, 26)
-
-                recognitionStageCard
-                    .frame(maxWidth: .infinity)
-            }
-
-            PipelineFlowArrow(direction: .vertical)
-
-            postProcessingStageCard(cardWidth: 680)
-                .frame(maxWidth: .infinity)
-        }
-    }
-
-    // MARK: - Stage 1: Trigger & Shortcuts
+    // MARK: - Starting a recording
 
     private var triggerStageCard: some View {
-        PipelineStageCard(
-            stepNumber: 1,
-            title: "触发方式",
-            subtitle: "怎么唤起此模式",
-            tint: Color(nsColor: .systemOrange),
-            badge: boundModeShortcut?.displayString
-        ) {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 4) {
-                        Text("专属全局快捷键")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        InfoTip("为本模式绑定独立快捷键后，按下即直接录音并走本模式的后处理；按住主录音键说话时加按该快捷键字母，也可中途即时切换至此模式。")
-                    }
+        VStack(alignment: .leading, spacing: 14) {
+            ModeShortcutSetup(
+                id: draft.id, shortcut: boundModeShortcut, gesture: defaultGesture,
+                isDraft: mode.isAdding, isEnabled: isStoredModeEnabled
+            )
+            .padding(16)
+            .background(WorkspaceSurface(radius: 14))
 
-                    ShortcutRecorder(
-                        action: .mode(draft.id),
-                        emptyTitle: "点击绑定快捷键",
-                        showsClearButton: true
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Text(
-                        boundModeShortcut != nil
-                            ? "直接按下可一键进入此模式；按住主录音键说话时加按该字母，也可中途切换。"
-                            : "绑定后无需手动切换模式，可直接按键直达或录音中途组合切入。"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if draft.outputMode != .respond && draft.outputMode != .voiceCommand {
-                    Divider().opacity(0.45)
-
-                    Toggle(isOn: $draft.isDefault) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("设为默认模式")
-                                .font(.system(size: 12.5, weight: .medium))
-                            Text("按主录音键且未命中应用/网站规则时使用")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                }
-
-                Divider().opacity(0.45)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text("自动匹配规则")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        InfoTip("按当前前台应用、浏览器网站或语音开头触发词自动切换至此模式。")
-
-                        Spacer(minLength: 4)
-
-                        AddIconButton(helpText: "添加应用、网站或语音触发词") {
-                            triggerSearchText = ""
-                            isShowingTriggerPicker = true
-                            modeWarmupStore.refreshInstalledApps()
-                        }
-                        .popover(isPresented: $isShowingTriggerPicker, arrowEdge: .bottom) {
-                            TriggerPickerPopover(
-                                installedApps: modeWarmupStore.installedApps,
-                                isLoadingApps: modeWarmupStore.isLoadingInstalledApps,
-                                currentModeId: draft.id,
-                                appConfigs: $draft.appConfigs,
-                                websiteConfigs: $draft.websiteConfigs,
-                                triggerGroups: $draft.triggerGroups,
-                                triggerWords: $draft.triggerWords,
-                                searchText: $triggerSearchText,
-                                cleanURL: modeManager.cleanURL
-                            )
-                        }
-                    }
-
-                    if hasSelectedTriggers {
-                        ModeTriggerSelectionView(
-                            appConfigs: $draft.appConfigs,
-                            websiteConfigs: $draft.websiteConfigs,
-                            triggerGroups: $draft.triggerGroups,
-                            triggerWords: $draft.triggerWords,
-                            installedApps: modeWarmupStore.installedApps,
-                            cleanURL: modeManager.cleanURL,
-                            loadInstalledAppsIfNeeded: modeWarmupStore.refreshInstalledApps
-                        )
-                    } else {
-                        Text("未设置自动规则（可按应用 / 网站 / 语音词自动激活）")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
+            automaticMatching
         }
     }
 
-    // MARK: - Stage 2: Speech Recognition
-
-    private var recognitionStageCard: some View {
-        PipelineStageCard(
-            stepNumber: 2,
-            title: "语音识别",
-            subtitle: "怎么把话听清",
-            tint: Color(nsColor: .systemTeal),
-            badge: selectedTranscriptionModel != nil ? (draft.isRealtimeTranscriptionEnabled ? "流式" : "文件") : nil
-        ) {
-            VStack(alignment: .leading, spacing: 12) {
-                if warmupSnapshot.usableTranscriptionModels.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("暂无可用语音识别模型，请先在「模型中心」配置云端密钥或下载本地模型。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-
-                        Button {
-                            ModeSetupNavigator.openModelsSettings()
-                        } label: {
-                            Label("前往模型中心配置", systemImage: "arrow.up.right.square")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                } else {
-                    let availableModels = warmupSnapshot.usableTranscriptionModels
-                    let openRouterModels = availableModels.filter { $0.provider == .openRouter }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("识别模型")
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Spacer()
-                            Button("模型中心 →") {
-                                ModeSetupNavigator.openModelsSettings()
-                            }
-                            .buttonStyle(.link)
-                            .font(.caption)
-                        }
-
-                        Menu {
-                            ForEach(availableModels.filter { $0.provider != .openRouter }, id: \.selectionKey) { model in
-                                transcriptionModelMenuItem(model)
-                            }
-
-                            if !openRouterModels.isEmpty {
-                                Menu("OpenRouter") {
-                                    ForEach(openRouterModels, id: \.selectionKey) { model in
-                                        transcriptionModelMenuItem(model)
-                                    }
-                                }
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(selectedTranscriptionModel == nil ? Color.orange : Color.secondary)
-                                Text(
-                                    selectedTranscriptionModel
-                                        .flatMap { model in availableModels.first { $0.selectionKey == model.selectionKey } }
-                                        .map(\.displayName)
-                                        ?? "请选择识别模型…"
-                                )
-                                .font(.system(size: 12.5, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.up.chevron.down")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(AppTheme.Surface.control)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .strokeBorder(AppTheme.Border.control.opacity(0.6), lineWidth: 0.75)
-                            )
-                        }
-                        .menuStyle(.borderlessButton)
-                        .onChange(of: draft.selectedTranscriptionModelName) { _, newModelName in
-                            if let modelName = newModelName,
-                                let model = warmupSnapshot.transcriptionModel(named: modelName)
-                            {
-                                draft.isRealtimeTranscriptionEnabled = TranscriptionRealtimeSupport.isAvailable(for: model)
-                                draft.useCompatibleLanguage(for: model)
-                            }
-                        }
-                    }
-
-                    if let model = selectedTranscriptionModel,
-                        TranscriptionRealtimeSupport.isAvailable(for: model)
-                    {
-                        Toggle(isOn: $draft.isRealtimeTranscriptionEnabled) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("实时流式识别")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                Text(
-                                    TranscriptionRealtimeSupport.isRequired(for: model)
-                                        ? "当前所选模型为专用流式模型"
-                                        : "边说边出字，降低停止后的等待时间"
-                                )
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .disabled(TranscriptionRealtimeSupport.isRequired(for: model))
-                        .onAppear {
-                            if TranscriptionRealtimeSupport.isRequired(for: model) {
-                                draft.isRealtimeTranscriptionEnabled = true
-                            }
-                        }
-                        .onChange(of: draft.isRealtimeTranscriptionEnabled) { _, _ in
-                            draft.useCompatibleLanguage(for: model)
-                        }
-                    }
+    private var automaticMatching: some View {
+        let _ = shortcutRefreshToken
+        let primary = ShortcutStore.shortcut(for: .primaryRecording)
+        let secondary = ShortcutStore.shortcut(for: .secondaryRecording)
+        let commonKey = primary ?? secondary
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                WorkspaceSectionTitle(title: "自动匹配", symbol: "wand.and.stars")
+                Spacer(minLength: 4)
+                Button {
+                    triggerSearchText = ""
+                    isShowingTriggerPicker = true
+                    modeWarmupStore.refreshInstalledApps()
+                } label: {
+                    Label("添加规则", systemImage: "plus")
                 }
-
-                languagePickerRow
-
-                zoomTextPolishingRow
-
-                Divider().opacity(0.45)
-
-                Toggle(isOn: $draft.isTextFormattingEnabled) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("自动分段")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("将较长的口述文本自动拆分为自然段落")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.switch)
+                .buttonStyle(.bordered)
                 .controlSize(.small)
+                .popover(isPresented: $isShowingTriggerPicker, arrowEdge: .bottom) {
+                    TriggerPickerPopover(
+                        installedApps: modeWarmupStore.installedApps,
+                        isLoadingApps: modeWarmupStore.isLoadingInstalledApps,
+                        currentModeId: draft.id,
+                        appConfigs: $editing.draft.appConfigs, websiteConfigs: $editing.draft.websiteConfigs,
+                        triggerGroups: $editing.draft.triggerGroups, triggerWords: $editing.draft.triggerWords,
+                        searchText: $triggerSearchText, cleanURL: modeManager.cleanURL
+                    )
+                }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func transcriptionModelMenuItem(_ model: any TranscriptionModel) -> some View {
-        Button {
-            draft.selectedTranscriptionModelName = model.selectionKey
-        } label: {
-            if selectedTranscriptionModel?.selectionKey == model.selectionKey {
-                Label(model.displayName, systemImage: "checkmark")
+            if hasSelectedTriggers {
+                ModeTriggerSelectionView(
+                    appConfigs: $editing.draft.appConfigs, websiteConfigs: $editing.draft.websiteConfigs,
+                    triggerGroups: $editing.draft.triggerGroups, triggerWords: $editing.draft.triggerWords,
+                    installedApps: modeWarmupStore.installedApps, cleanURL: modeManager.cleanURL,
+                    loadInstalledAppsIfNeeded: modeWarmupStore.refreshInstalledApps
+                )
             } else {
-                Text(model.displayName)
+                Text("按应用、网站或开头的触发词选择这个模式。")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var languagePickerRow: some View {
-        if let selectedModel = draft.selectedTranscriptionModelName,
-            let modelInfo = warmupSnapshot.transcriptionModel(named: selectedModel),
-            modelInfo.supportedLanguages.count > 1
-        {
-            let languageBinding = Binding<String?>(
-                get: { effectiveLanguage(for: modelInfo) },
-                set: { draft.selectedLanguage = $0 }
-            )
-
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text("识别语言")
-                        .font(.system(size: 12.5, weight: .semibold))
-                    Spacer()
-                    if modelInfo.provider == .nativeApple {
-                        NativeAppleLanguageAssetControl(
-                            localeIdentifier: effectiveLanguage(for: modelInfo),
-                            isVisible: true,
-                            startsDownloadAutomatically: true
-                        )
-                        .frame(width: 26, height: 22)
+            if draft.outputMode != .respond && draft.outputMode != .voiceCommand {
+                Divider()
+                Toggle(isOn: $editing.draft.isDefault) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("设为默认模式").font(.body.weight(.medium))
+                        Text("没有匹配到应用或网站时使用。")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-
-                Picker("识别语言", selection: languageBinding) {
-                    ForEach(
-                        availableLanguages(for: modelInfo).sorted(by: {
-                            if $0.key == "auto" { return true }
-                            if $1.key == "auto" { return false }
-                            return $0.value < $1.value
-                        }), id: \.key
-                    ) { key, value in
-                        Text(value).tag(key as String?)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .onAppear {
-                draft.selectedLanguage = effectiveLanguage(for: modelInfo)
-            }
-        } else if let selectedModel = draft.selectedTranscriptionModelName,
-            let modelInfo = warmupSnapshot.transcriptionModel(named: selectedModel)
-        {
-            EmptyView()
-                .onAppear {
-                    draft.selectedLanguage = effectiveLanguage(for: modelInfo)
-                }
-        }
-    }
-
-    @ViewBuilder
-    private var zoomTextPolishingRow: some View {
-        if let model = selectedTranscriptionModel,
-            ["zoom-scribe-en", "zoom-scribe-en-pro"].contains(model.name)
-        {
-            let isEnglish = effectiveLanguage(for: model) == "en"
-            let polishingBinding = Binding<Bool>(
-                get: { draft.zoomTextPolishingEnabled && isEnglish },
-                set: { draft.zoomTextPolishingEnabled = $0 }
-            )
-
-            Toggle("Zoom 内置润色（仅英文）", isOn: polishingBinding)
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .disabled(!isEnglish)
+            }
+            Divider()
+            Button { navigation.openShortcuts() } label: {
+                HStack {
+                    Text(commonKey == nil ? "设置通用录音键" : "通用录音键")
+                    Spacer(minLength: 4)
+                    if let commonKey {
+                        ShortcutVisualization(shortcut: commonKey, isRecording: false, isCompact: true)
+                    }
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(WorkspaceSurface.iris)
+                .frame(minHeight: 25)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("在通用快捷键中设置自动选择模式的录音键")
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(WorkspaceSurface(radius: 14))
     }
 
-    // MARK: - Stage 3: Post-Processing & Output
+    // MARK: - Processing and output
 
     private func postProcessingStageCard(cardWidth: CGFloat) -> some View {
-        let gridColumnCount = cardWidth >= 480 ? 3 : 2
+        let gridColumnCount = cardWidth >= 432 ? 3 : 2
         let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: gridColumnCount)
 
         return PipelineStageCard(
-            stepNumber: 3,
-            title: "后处理与输出",
-            subtitle: "听完之后要做什么",
-            tint: currentWorkflow == .dictation ? AppTheme.Accent.primary : currentWorkflow.tintColor,
-            badge: currentWorkflow.title
+            title: "处理与输出",
+            symbol: "text.alignleft",
+            tint: currentWorkflow == .dictation ? AppTheme.Accent.primary : currentWorkflow.tintColor
         ) {
             VStack(alignment: .leading, spacing: 12) {
                 LazyVGrid(columns: columns, spacing: 8) {
@@ -874,7 +597,7 @@ struct ModePipelineEditorView: View {
                     workflowInfoBanner(
                         icon: "bolt.fill",
                         tint: .secondary,
-                        text: "识别完成后直接原样粘贴到光标位置，不经大模型，响应最快。"
+                        text: "将识别原文粘贴到光标处，跳过 AI 处理。"
                     )
                     autoSendRow
 
@@ -907,31 +630,102 @@ struct ModePipelineEditorView: View {
                     aiModelConfigurationBlock(allowVoiceInkRefine: false, advancedTitle: "指令提示词与上下文")
 
                 case .customScript:
-                    ModeScriptEditorSection(
-                        sourceKind: $draft.customCommandSourceKind,
-                        inlineCommand: $draft.customCommand,
-                        scriptFilePath: $draft.customScriptFilePath,
-                        scriptArguments: $draft.customScriptArguments,
-                        appleShortcutName: $draft.appleShortcutName,
-                        appleShortcutOutputHandling: $draft.appleShortcutOutputHandling
-                    )
-
-                    Divider().opacity(0.4)
-
-                    Toggle("执行前先经 AI 处理", isOn: $draft.isAIEnhancementEnabled)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .onChange(of: draft.isAIEnhancementEnabled) { _, enabled in
-                            if enabled {
-                                ensureAIProviderAndPrompt(requiresGeneralLLM: false, preferredPromptId: nil)
-                            }
+                    scriptDestinationPicker
+                    if draft.usesActionLibrary, let library = Binding($editing.draft.actionLibrary) {
+                        VoiceActionLibraryEditor(library: library, modes: modeManager.configurations,
+                                                 provider: configuredSelectedAIProvider, model: draft.selectedAIModel)
+                        Divider().opacity(0.4)
+                        aiModelConfigurationBlock(allowVoiceInkRefine: false, advancedTitle: "")
+                    } else {
+                        ModeScriptEditorSection(
+                            sourceKind: $editing.draft.customCommandSourceKind,
+                            inlineCommand: $editing.draft.customCommand,
+                            scriptFilePath: $editing.draft.customScriptFilePath,
+                            scriptArguments: $editing.draft.customScriptArguments,
+                            appleShortcutName: $editing.draft.appleShortcutName,
+                            appleShortcutOutputHandling: $editing.draft.appleShortcutOutputHandling,
+                            timeLimits: $editing.draft.commandTimeLimits,
+                            usesParameters: draft.usesScriptParameters,
+                            useReminder: useReminderTemplate
+                        )
+                        .onChange(of: draft.isReminder) { _, isReminder in
+                            if isReminder { useReminderTemplate() }
                         }
 
-                    if draft.isAIEnhancementEnabled {
-                        aiModelConfigurationBlock(allowVoiceInkRefine: true, advancedTitle: "预处理提示词与上下文")
+                        Divider().opacity(0.4)
+
+                        scriptInputControls
                     }
                 }
             }
+        }
+    }
+
+    private var scriptDestinationPicker: some View {
+        Picker("如何选择动作", selection: Binding(
+            get: { draft.usesActionLibrary },
+            set: { automatic in
+                guard draft.usesActionLibrary != automatic else { return }
+                if automatic {
+                    var library = draft.actionLibrary ?? VoiceActionLibrary()
+                    library.isSelected = true
+                    library.preprocessFixedInput = draft.isAIEnhancementEnabled
+                    draft.actionLibrary = library
+                    draft.isAIEnhancementEnabled = true
+                    draft.applyAddModeDefaults(snapshot: warmupSnapshot)
+                } else {
+                    draft.actionLibrary?.isSelected = false
+                    draft.isAIEnhancementEnabled = draft.usesScriptParameters || draft.actionLibrary?.preprocessFixedInput == true
+                }
+            }
+        )) {
+            Text("指定脚本或快捷指令").tag(false)
+            Text("AI 自动选择").tag(true)
+        }
+        .labelsHidden().pickerStyle(.segmented)
+    }
+
+    private func useReminderTemplate() {
+        draft.customCommandSourceKind = .inlineScript
+        draft.customCommand = ScriptReminder.source
+        draft.scriptParameterSchema = .reminder
+        draft.isAIEnhancementEnabled = true
+        draft.applyAddModeDefaults(snapshot: warmupSnapshot)
+    }
+
+    private enum ScriptInput: String { case original, processed, parameters }
+
+    @ViewBuilder private var scriptInputControls: some View {
+        let selection = Binding<ScriptInput>(
+            get: { draft.usesScriptParameters ? .parameters : (draft.isAIEnhancementEnabled ? .processed : .original) },
+            set: { input in
+                if let schema = draft.scriptParameterSchema { retainedSchema = schema }
+                draft.scriptParameterSchema = input == .parameters ? retainedSchema : nil
+                draft.isAIEnhancementEnabled = input != .original
+                if input == .parameters {
+                    draft.applyAddModeDefaults(snapshot: warmupSnapshot)
+                } else if input == .processed {
+                    ensureAIProviderAndPrompt(requiresGeneralLLM: false, preferredPromptId: nil)
+                }
+            }
+        )
+        if !draft.isReminder {
+            Picker("脚本输入", selection: selection) {
+                Text("识别原文").tag(ScriptInput.original)
+                Text("AI 处理文字").tag(ScriptInput.processed)
+                Text("AI 提取参数").tag(ScriptInput.parameters)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+        }
+        if draft.usesScriptParameters {
+            ScriptParameterEditor(draft: $editing.draft, useReminder: useReminderTemplate)
+        }
+        if draft.isAIEnhancementEnabled {
+            aiModelConfigurationBlock(allowVoiceInkRefine: !draft.usesScriptParameters, advancedTitle: "预处理提示词与上下文")
+        }
+        if draft.usesScriptParameters, let command = draft.makeCustomCommand() {
+            ScriptParameterTrial(command: command, provider: configuredSelectedAIProvider, model: draft.selectedAIModel)
         }
     }
 
@@ -945,7 +739,7 @@ struct ModePipelineEditorView: View {
                 .padding(.top, 1)
 
             Text(text)
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -962,18 +756,10 @@ struct ModePipelineEditorView: View {
     }
 
     private var translationLanguageRow: some View {
-        let selectionBinding = Binding<TranslationTargetLanguage>(
-            get: {
-                if let raw = draft.targetTranslationLanguage,
-                    let parsed = TranslationTargetLanguage(rawValue: raw)
-                {
-                    return parsed
-                }
-                return .english
-            },
-            set: { newLanguage in
-                draft.targetTranslationLanguage = newLanguage.rawValue
-            }
+        let raw = draft.targetTranslationLanguage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let selectionBinding = Binding<String>(
+            get: { raw.isEmpty ? TranslationTargetLanguage.english.rawValue : raw },
+            set: { draft.targetTranslationLanguage = $0 }
         )
 
         return HStack(spacing: 10) {
@@ -981,8 +767,11 @@ struct ModePipelineEditorView: View {
                 .font(.system(size: 12.5, weight: .semibold))
             Spacer()
             Picker("目标语言", selection: selectionBinding) {
+                if !raw.isEmpty, TranslationTargetLanguage(rawValue: raw) == nil {
+                    Text(raw).tag(raw)
+                }
                 ForEach(TranslationTargetLanguage.allCases) { language in
-                    Text(language.displayName).tag(language)
+                    Text(language.displayName).tag(language.rawValue)
                 }
             }
             .labelsHidden()
@@ -1039,11 +828,10 @@ struct ModePipelineEditorView: View {
         if providerOptions.isEmpty {
             missingAIProviderBanner(requiresGeneralLLM: !allowVoiceInkRefine)
         } else {
-            let providerBinding = Binding<AIProvider>(
-                get: {
-                    configuredSelectedAIProvider ?? providerOptions.first ?? .gemini
-                },
+            let providerBinding = Binding<AIProvider?>(
+                get: { configuredSelectedAIProvider },
                 set: { newValue in
+                    guard let newValue else { return }
                     draft.selectedAIProvider = newValue.rawValue
                     draft.selectedAIModel = nil
                 }
@@ -1055,8 +843,11 @@ struct ModePipelineEditorView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     Picker("AI 服务商", selection: providerBinding) {
+                        if configuredSelectedAIProvider == nil {
+                            Text("请选择服务商").tag(nil as AIProvider?)
+                        }
                         ForEach(providerOptions, id: \.self) { provider in
-                            Text(provider.rawValue).tag(provider)
+                            Text(provider.rawValue).tag(Optional(provider))
                         }
                     }
                     .labelsHidden()
@@ -1087,7 +878,7 @@ struct ModePipelineEditorView: View {
                 if let provider = configuredSelectedAIProvider {
                     aiModelRow(for: provider)
 
-                    if provider != .voiceInkRefine {
+                    if provider != .voiceInkRefine && !draft.usesScriptParameters && !draft.usesActionLibrary {
                         ExpandableSettingsRow(
                             title: advancedTitle,
                             isExpanded: $isAdvancedAIExpanded
@@ -1288,7 +1079,7 @@ struct ModePipelineEditorView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Picker("提示词", selection: $draft.selectedPromptId) {
+                Picker("提示词", selection: $editing.draft.selectedPromptId) {
                     ForEach(warmupSnapshot.prompts) { prompt in
                         Text(prompt.title)
                             .lineLimit(1)
@@ -1323,31 +1114,11 @@ struct ModePipelineEditorView: View {
 
     private var contextToggles: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Toggle(isOn: $draft.useSelectedTextContext) {
+            Toggle(isOn: $editing.draft.useSelectedTextContext) {
                 HStack(spacing: 4) {
                     Text("读取选中文字")
                         .font(.system(size: 12))
-                    InfoTip("将当前应用中选中的文本作为 AI 上下文。")
-                }
-            }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-
-            Toggle(isOn: $draft.useClipboardContext) {
-                HStack(spacing: 4) {
-                    Text("读取剪贴板")
-                        .font(.system(size: 12))
-                    InfoTip("将剪贴板内容作为 AI 上下文。")
-                }
-            }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-
-            Toggle(isOn: $draft.useScreenCapture) {
-                HStack(spacing: 4) {
-                    Text("读取屏幕文字")
-                        .font(.system(size: 12))
-                    InfoTip("通过 OCR 识别当前窗口文字作为 AI 上下文。")
+                    InfoTip("仅通过辅助功能获取当前选中文字并发送给所选 AI。无法读取时跳过。")
                 }
             }
             .toggleStyle(.switch)
@@ -1363,9 +1134,9 @@ struct ModePipelineEditorView: View {
                 InfoTip("粘贴文本后自动按下指定按键（如回车），适合聊天框或命令行场景。")
             }
             Spacer()
-            Picker("粘贴后自动发送", selection: $draft.autoSendKey) {
+            Picker("粘贴后自动发送", selection: $editing.draft.autoSendKey) {
                 ForEach(FinishAndSendKey.allCases, id: \.self) { key in
-                    Text(key.displayName).tag(key)
+                    Text(key == .none ? "关闭" : key.displayName).tag(key)
                 }
             }
             .labelsHidden()
@@ -1508,18 +1279,6 @@ struct ModePipelineEditorView: View {
         return models
     }
 
-    private func availableLanguages(for model: any TranscriptionModel) -> [String: String] {
-        TranscriptionLanguageSupport.languages(for: model, realtimeEnabled: draft.isRealtimeTranscriptionEnabled)
-    }
-
-    private func effectiveLanguage(for model: any TranscriptionModel) -> String {
-        TranscriptionLanguageSupport.validLanguageOrFallback(
-            draft.selectedLanguage ?? UserDefaults.standard.string(forKey: "SelectedLanguage"),
-            for: model,
-            realtimeEnabled: draft.isRealtimeTranscriptionEnabled
-        )
-    }
-
     // MARK: - Persistence
 
     private func prepareEditor() {
@@ -1556,70 +1315,12 @@ struct ModePipelineEditorView: View {
         applyVoiceInkRefineRulesIfNeeded()
         draft.applyOutputInvariants()
 
-        if mode.isAdding {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                isNameFieldFocused = true
-            }
-        }
-
-        hasPrepared = true
-        refreshCachedValidationErrors()
-    }
-
-    private func buildCandidateConfig() -> ModeConfig {
-        var config = draft.makeConfig(mode: mode)
-        if !mode.isAdding, let latest = modeManager.getConfiguration(with: config.id) {
-            config.isEnabled = config.isDefault ? true : latest.isEnabled
-        }
-        return config
-    }
-
-    private func scheduleAutoSave() {
-        autoSaveTask?.cancel()
-        autoSaveTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            guard !Task.isCancelled else { return }
-            flushPendingAutoSaveIfValid()
-        }
-    }
-
-    private func flushPendingAutoSaveIfValid() {
-        guard !mode.isAdding else { return }
-        let candidate = buildCandidateConfig()
-        let validator = ModeValidator(modeManager: modeManager)
-        let errors = validator.validateForSave(
-            config: candidate,
-            mode: mode,
-            connectedAIProviders: warmupSnapshot.connectedAIProviders
-        )
-        guard errors.isEmpty else { return }
-
-        modeManager.updateConfiguration(candidate)
-        if candidate.isDefault {
-            modeManager.setAsDefault(configId: candidate.id)
-        }
-        savedPulse = true
-    }
-
-    private func revertToStoredConfig() {
-        autoSaveTask?.cancel()
-        guard let latest = storedConfig else { return }
-        hasPrepared = false
-        draft = ModeConfigDraft(mode: .edit(latest), modeManager: modeManager)
-        DispatchQueue.main.async {
-            hasPrepared = true
-            refreshCachedValidationErrors()
-        }
+        editing.begin(providers: warmupSnapshot.connectedAIProviders)
     }
 
     private func commitNewMode() {
-        let candidate = buildCandidateConfig()
-        let validator = ModeValidator(modeManager: modeManager)
-        let errors = validator.validateForSave(
-            config: candidate,
-            mode: mode,
-            connectedAIProviders: warmupSnapshot.connectedAIProviders
-        )
+        let candidate = editing.validate(providers: warmupSnapshot.connectedAIProviders)
+        let errors = editing.errors
         guard errors.isEmpty else {
             validationErrors = errors
             showValidationAlert = true
@@ -1627,171 +1328,21 @@ struct ModePipelineEditorView: View {
         }
 
         modeManager.addConfiguration(candidate)
-        if candidate.isDefault {
-            modeManager.setAsDefault(configId: candidate.id)
-        }
         didCreateNewMode = true
         onCreated(candidate)
     }
 
     private func handleDisappear() {
-        autoSaveTask?.cancel()
-        autoSaveTask = nil
+        editing.cancelSave()
         if mode.isAdding {
             cleanupDraftShortcutIfNeeded()
         } else {
-            flushPendingAutoSaveIfValid()
+            editing.flush(providers: warmupSnapshot.connectedAIProviders)
         }
     }
 
     private func cleanupDraftShortcutIfNeeded() {
         guard mode.isAdding, !didCreateNewMode else { return }
         ShortcutStore.removeShortcutStorage(for: .mode(draft.id))
-    }
-}
-
-// MARK: - Pipeline Visual Primitives
-
-private struct PipelineStageCard<Content: View>: View {
-    let stepNumber: Int
-    let title: String
-    let subtitle: String
-    let tint: Color
-    var badge: String? = nil
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("\(stepNumber)")
-                    .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(width: 22, height: 22)
-                    .background(Circle().fill(tint))
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if let badge, !badge.isEmpty {
-                    Text(badge)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .background(Capsule().fill(tint.opacity(0.13)))
-                        .lineLimit(1)
-                }
-            }
-
-            Divider().opacity(0.5)
-
-            content()
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(AppMaterialCardBackground.fill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(AppTheme.Border.card, lineWidth: 1)
-        )
-    }
-}
-
-private struct PipelineFlowArrow: View {
-    enum Direction {
-        case horizontal
-        case vertical
-    }
-
-    let direction: Direction
-
-    var body: some View {
-        Image(systemName: direction == .horizontal ? "chevron.right" : "chevron.down")
-            .font(.system(size: 12, weight: .bold))
-            .foregroundStyle(.tertiary)
-            .frame(maxWidth: direction == .vertical ? .infinity : nil)
-    }
-}
-
-private struct PipelineWorkflowOptionCard: View {
-    let kind: ModeWorkflowKind
-    let isSelected: Bool
-    let action: () -> Void
-
-    @State private var isHovering = false
-
-    private var activeTint: Color {
-        kind == .dictation ? AppTheme.Accent.primary : kind.tintColor
-    }
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Image(systemName: kind.iconName)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isSelected ? activeTint : Color.primary.opacity(0.8))
-                        .frame(width: 22, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(isSelected ? activeTint.opacity(0.16) : AppTheme.Surface.subtle)
-                        )
-
-                    Text(kind.title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 2)
-
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(activeTint)
-                    }
-                }
-
-                Text(kind.subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(9)
-            .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? activeTint.opacity(0.10)
-                            : (isHovering ? AppTheme.Surface.controlActive : AppTheme.Surface.control)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? activeTint.opacity(0.55) : AppTheme.Border.control.opacity(0.45),
-                        lineWidth: isSelected ? 1.25 : 0.75
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering in
-            isHovering = hovering
-        }
     }
 }

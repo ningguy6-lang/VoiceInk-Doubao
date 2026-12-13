@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 struct LocalEnhancementServiceManagementView: View {
+    var showOllama = true
+    var showCLI = true
     @EnvironmentObject private var aiService: AIService
 
     @State private var isOllamaExpanded = false
@@ -26,27 +28,31 @@ struct LocalEnhancementServiceManagementView: View {
             .padding(.top, 8)
 
             VStack(spacing: 0) {
-                LocalProviderDisclosureRow(
-                    title: Text(verbatim: "Ollama"),
-                    subtitle: ollamaModelNames.isEmpty ? Text("Local server") : Text(localModelCountLabel),
-                    systemImage: "server.rack",
-                    statusTitle: ollamaStatusTitle,
-                    isExpanded: $isOllamaExpanded
-                ) {
-                    ollamaConfiguration
+                if showOllama {
+                    LocalProviderDisclosureRow(
+                        title: Text(verbatim: "Ollama"),
+                        subtitle: ollamaModelNames.isEmpty ? Text("Local server") : Text(localModelCountLabel),
+                        systemImage: "server.rack",
+                        statusTitle: ollamaStatusTitle,
+                        isExpanded: $isOllamaExpanded
+                    ) {
+                        ollamaConfiguration
+                    }
                 }
-
-                Divider()
-                    .padding(.leading, 58)
-
-                LocalProviderDisclosureRow(
-                    title: Text("CLI Provider"),
-                    subtitle: Text("Claude, Codex, scripts, or any command"),
-                    systemImage: "terminal",
-                    statusTitle: isLocalCLIConfigured ? Text("Configured") : Text("Not configured"),
-                    isExpanded: $isLocalCLIExpanded
-                ) {
-                    localCLIConfiguration
+                if showOllama && showCLI {
+                    Divider()
+                        .padding(.leading, 58)
+                }
+                if showCLI {
+                    LocalProviderDisclosureRow(
+                        title: Text("CLI Provider"),
+                        subtitle: Text("Claude, Codex, scripts, or any command"),
+                        systemImage: "terminal",
+                        statusTitle: isLocalCLIConfigured ? Text("Configured") : Text("Not configured"),
+                        isExpanded: $isLocalCLIExpanded
+                    ) {
+                        localCLIConfiguration
+                    }
                 }
             }
             .background(AppMaterialCardBackground(cornerRadius: 11))

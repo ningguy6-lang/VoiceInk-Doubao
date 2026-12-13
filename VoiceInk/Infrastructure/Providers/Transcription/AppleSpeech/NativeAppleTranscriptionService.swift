@@ -176,7 +176,7 @@ class NativeAppleTranscriptionService: TranscriptionService {
                 return result
             } catch {
                 group.cancelAll()
-                logger.error("Apple Speech result wait failed: \(error, privacy: .public).")
+                logger.error("Apple Speech result wait failed: \(error, privacy: .private).")
                 throw error
             }
         }

@@ -461,7 +461,7 @@ final class TranscribeCppModelManager: ObservableObject {
                 }
 
                 logger.warning(
-                    "Model download attempt \(attempt, privacy: .public) failed; resuming: \(error.localizedDescription, privacy: .public)"
+                    "Model download attempt \(attempt, privacy: .public) failed; resuming: \(error.localizedDescription, privacy: .private)"
                 )
                 try await Task.sleep(for: .seconds(attempt))
                 attempt += 1
@@ -510,7 +510,7 @@ final class TranscribeCppModelManager: ObservableObject {
     }
 
     private func reportFailure(_ error: Error, for model: TranscribeCppModel) {
-        logger.error("\(model.displayName, privacy: .public) download failed: \(error, privacy: .public)")
+        logger.error("\(model.displayName, privacy: .public) download failed: \(error, privacy: .private)")
         NotificationManager.shared.showNotification(
             title: "\(model.displayName) download failed",
             type: .error

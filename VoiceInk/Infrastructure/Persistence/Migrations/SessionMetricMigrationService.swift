@@ -57,7 +57,7 @@ final class SessionMetricMigrationService {
                 logger.notice(
                     "Completed stats migration with \(insertedCount, privacy: .public) inserted session metric(s)")
             } catch {
-                logger.error("Stats migration failed: \(error, privacy: .public)")
+                logger.error("Stats migration failed: \(error, privacy: .private)")
             }
 
             await MainActor.run {
@@ -127,7 +127,7 @@ final class SessionMetricMigrationService {
                     "Completed enhancement token backfill with \(updatedCount, privacy: .public) updated session metric(s)"
                 )
             } catch {
-                logger.error("Enhancement token backfill failed: \(error, privacy: .public)")
+                logger.error("Enhancement token backfill failed: \(error, privacy: .private)")
             }
 
             await MainActor.run {

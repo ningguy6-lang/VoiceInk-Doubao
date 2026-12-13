@@ -39,6 +39,16 @@ struct FullBackupState: Codable {
     let preferences: Data
     let credentials: [String: Data]
     var launchAtLogin: Bool?
+    var keepExistingCredentials: Bool?
+
+    func withoutCredentials() -> Self {
+        Self(preferences: preferences, credentials: [:], launchAtLogin: launchAtLogin, keepExistingCredentials: true)
+    }
+
+    func applyingCredentials(from local: Self) -> Self {
+        guard keepExistingCredentials == true else { return self }
+        return Self(preferences: preferences, credentials: local.credentials, launchAtLogin: launchAtLogin)
+    }
 
     func decodedPreferences() throws -> [String: Any] {
         guard let values = try PropertyListSerialization.propertyList(from: preferences, format: nil) as? [String: Any],
@@ -75,13 +85,15 @@ struct FullBackupSettings {
     static func stored(in defaults: UserDefaults, domain: String, keychain: KeychainService, loginEnabled: @escaping () -> Bool) -> Self {
         return Self {
             let preferences = (defaults.persistentDomain(forName: domain) ?? [:]).filter {
-                !$0.key.hasPrefix("LocalKeychain_") && $0.key != restoredLoginPreference
+                !$0.key.hasPrefix("LocalKeychain_") && !$0.key.hasPrefix("VoiceInk.security.") && $0.key != restoredLoginPreference
             }
             return try FullBackupState(
                 preferences: PropertyListSerialization.data(fromPropertyList: preferences, format: .binary, options: 0),
                 credentials: keychain.backupItems(), launchAtLogin: loginEnabled())
         } replace: { state in
-            var preferences = try state.decodedPreferences()
+            var preferences = try state.decodedPreferences().filter { !$0.key.hasPrefix("VoiceInk.security.") }
+            let local = defaults.persistentDomain(forName: domain) ?? [:]
+            for (key, value) in local where key.hasPrefix("VoiceInk.security.") { preferences[key] = value }
             preferences[restoredLoginPreference] = state.launchAtLogin
             try keychain.replaceBackupItems(state.credentials)
             defaults.setPersistentDomain(preferences, forName: domain)
@@ -113,7 +125,8 @@ struct FullBackupArchive {
     let locations: FullBackupLocations
 
     private static func excluded(_ path: String) -> Bool {
-        if path == "app/local-credentials.json" { return true }
+        let normalized = path.lowercased()
+        if normalized == "app/local-credentials.json" || normalized.hasPrefix("app/.credentials-") { return true }
         return databases.contains { db in
             ["-wal", "-shm", "-journal"].contains { path == "app/" + db + $0 }
         }
@@ -150,6 +163,8 @@ struct FullBackupArchive {
             try Task.checkCancellation()
             if Self.excluded(path) { return }
             let physical = url.resolvingSymlinksInPath().standardizedFileURL
+            // A link to an excluded file must not reintroduce it under an alias.
+            if Self.excluded(String(path.prefix(while: { $0 != "/" })) + physical.path.dropFirst(root.path.count)) { return }
             guard physical.path == root.path || physical.path.hasPrefix(root.path + "/"),
                   !ancestors.contains(physical.path) else { throw CocoaError(.fileReadInvalidFileName, userInfo: [NSFilePathErrorKey: url.path]) }
             let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
@@ -180,54 +195,62 @@ struct FullBackupArchive {
         try BackupFiles.requireSpace(bytes, at: directory)
         progress?.totalUnitCount = bytes
         progress?.completedUnitCount = 0
-        let archive = try Archive(url: destination, accessMode: .create)
+        // ditto only sees this allowlisted snapshot. APFS clones avoid copying
+        // multi-GB recordings and models on the normal, same-volume path.
+        let snapshot = scratch.appendingPathComponent("payload")
+        try FullBackupLocations.privateDirectory(snapshot)
         for member in members {
             try Task.checkCancellation()
+            let target = snapshot.appendingPathComponent(member.path)
             if member.isDirectory {
-                try archive.addEntry(with: member.path, type: .directory, uncompressedSize: Int64(0)) { _, _ in Data() }
+                try FullBackupLocations.privateDirectory(target)
             } else {
-                guard try BackupFiles.size(member.file) == member.size else { throw FullBackupError.fileChanged }
-                try Self.addFile(member.file, path: member.path, to: archive, progress: progress)
+                if clonefile(member.file.path, target.path, 0) != 0 {
+                    try fm.copyItem(at: member.file, to: target)
+                }
                 let after = try URL(fileURLWithPath: member.file.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                guard after.fileSize == Int(member.size), after.contentModificationDate == member.modified else { throw FullBackupError.fileChanged }
+                guard let info = try BackupFiles.info(target), (info.st_mode & S_IFMT) == S_IFREG,
+                      try BackupFiles.size(target) == member.size, after.fileSize == Int(member.size),
+                      after.contentModificationDate == member.modified else { throw FullBackupError.fileChanged }
             }
         }
-        let stateFile = scratch.appendingPathComponent("state.plist")
+        let stateFile = snapshot.appendingPathComponent("state.plist")
         try state.write(to: stateFile)
         guard let stateSize = try stateFile.resourceValues(forKeys: [.fileSizeKey]).fileSize,
               stateSize <= Self.maxSettingsBytes else { throw CocoaError(.fileReadTooLarge) }
-        try archive.addEntry(with: "state.plist", fileURL: stateFile)
-        let manifestFile = scratch.appendingPathComponent("manifest.json")
+        let manifestFile = snapshot.appendingPathComponent("manifest.json")
         let manifest = FullBackupManifest(version: 1, capturedFolders: folders.keys.sorted(), entries: members.map(\.path) + ["state.plist"],
                                           createdAt: Date(), appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         let manifestData = try JSONEncoder().encode(manifest)
         guard manifestData.count <= Self.maxManifestBytes else { throw CocoaError(.fileReadTooLarge) }
         try manifestData.write(to: manifestFile)
-        try archive.addEntry(with: "manifest.json", fileURL: manifestFile)
-    }
-
-    private static func addFile(_ file: URL, path: String, to archive: Archive, progress: Progress?) throws {
-        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-        guard let size = attributes[.size] as? NSNumber else { throw CocoaError(.fileReadUnknown) }
-        let input = try FileHandle(forReadingFrom: file)
-        defer { try? input.close() }
-        try archive.addEntry(with: path, type: .file, uncompressedSize: size.int64Value,
-                             modificationDate: attributes[.modificationDate] as? Date ?? Date(),
-                             permissions: (attributes[.posixPermissions] as? NSNumber)?.uint16Value,
-                             bufferSize: bufferSize) { _, count in
+        progress?.totalUnitCount = -1
+        let process = CommandProcess(
+            executable: URL(fileURLWithPath: "/usr/bin/ditto"),
+            arguments: ["-c", "-k", "--norsrc", "--noextattr", "--noacl", "--noqtn",
+                        "--zlibCompressionLevel", "1", snapshot.path, destination.path],
+            captureOutput: false, environment: { ShellCommandEnvironment.systemEnvironment() }
+        )
+        try Task.checkCancellation()
+        guard try BackupFiles.info(destination) == nil else { throw CocoaError(.fileWriteFileExists) }
+        do {
+            _ = try process.runSynchronously(timeout: 4 * 60 * 60)
             try Task.checkCancellation()
-            guard let bytes = try input.read(upToCount: count), bytes.count == count else { throw FullBackupError.fileChanged }
-            progress?.completedUnitCount += Int64(bytes.count)
-            return bytes
+            progress?.totalUnitCount = bytes
+            progress?.completedUnitCount = bytes
+        } catch {
+            try? fm.removeItem(at: destination)
+            if error is CancellationError { throw error }
+            throw CocoaError(.fileWriteUnknown)
         }
     }
 
     /// Only materialize regular files and directories in a new private staging directory.
     /// Bound the actual bytes written as well as the sizes advertised by the ZIP directory.
     func extract(_ source: URL, into staging: URL, progress: Progress? = nil) throws -> Contents {
-        let archive = try Archive(url: source, accessMode: .read)
+        let archive = try Archive(url: source, accessMode: .read, pathEncoding: .utf8)
         guard let manifestEntry = archive["manifest.json"], manifestEntry.type == .file,
-              !manifestEntry.isCompressed, manifestEntry.uncompressedSize <= Self.maxManifestBytes else { throw FullBackupError.invalidArchive }
+              manifestEntry.uncompressedSize <= Self.maxManifestBytes else { throw FullBackupError.invalidArchive }
         var data = Data()
         let crc = try archive.extract(manifestEntry) { chunk in
             guard data.count + chunk.count <= Self.maxManifestBytes else { throw FullBackupError.invalidArchive }
@@ -244,9 +267,15 @@ struct FullBackupArchive {
         guard manifest.entries.count == expected.count, expected.isSuperset(of: required),
               !expected.contains("manifest.json") else { throw FullBackupError.invalidArchive }
         let archiveSize = UInt64(try BackupFiles.size(source))
+        // Validate compressed totals independently from the on-disk space
+        // needed to expand them. Each output is also bounded during extraction.
+        var compressedBytes: UInt64 = 0
         var fileBytes: UInt64 = 0
-        for entry in archive where entry.type == .file && entry.path != "manifest.json" {
-            guard entry.uncompressedSize <= archiveSize - fileBytes else { throw FullBackupError.invalidArchive }
+        for entry in archive where entry.type == .file && entry.path(using: .utf8) != "manifest.json" {
+            guard entry.compressedSize <= archiveSize - compressedBytes,
+                  entry.uncompressedSize <= UInt64(Int64.max) - fileBytes,
+                  entry.uncompressedSize / 1_100 <= entry.compressedSize else { throw FullBackupError.invalidArchive }
+            compressedBytes += entry.compressedSize
             fileBytes += entry.uncompressedSize
         }
         try BackupFiles.requireSpace(Int64(fileBytes), at: staging)
@@ -257,7 +286,8 @@ struct FullBackupArchive {
         var seen: Set<String> = []
         for entry in archive {
             try Task.checkCancellation()
-            let path = entry.path
+            // ditto writes UTF-8 names without always setting the ZIP UTF-8 bit.
+            let path = entry.path(using: .utf8)
             guard seen.insert(path).inserted else { throw FullBackupError.invalidArchive }
             if path == "manifest.json" { continue }
             let directory = entry.type == .directory
@@ -266,7 +296,7 @@ struct FullBackupArchive {
             guard expected.contains(path), !Self.excluded(trimmed), directory || entry.type == .file,
                   path.hasSuffix("/") == directory, components.allSatisfy(Self.valid(component:)),
                   (components.count == 1 && path == "state.plist") || folders.contains(components[0]),
-                  !entry.isCompressed, entry.uncompressedSize == entry.compressedSize, entry.uncompressedSize <= remaining,
+                  entry.uncompressedSize <= remaining,
                   components.count > 1 || path == "state.plist" || directory
             else { throw FullBackupError.invalidArchive }
             let target = staging.appendingPathComponent(trimmed)

@@ -184,13 +184,14 @@ class AudioDeviceManager: ObservableObject {
         self.availableDevices = devices
         let classifications = computeDeviceClassifications(for: devices)
         deviceClassificationCache.withLock { $0 = classifications }
-        channelDiscoveryQueue.async { [weak self] in
+        let publish: @MainActor @Sendable ([AudioDeviceID: [AudioInputChannel]]) -> Void = { [weak self] channels in
+            self?.inputChannelsByDevice = channels
+        }
+        channelDiscoveryQueue.async {
             let inputChannels = Dictionary(uniqueKeysWithValues: devices.map {
                 ($0.id, AudioDeviceConfiguration.inputChannels(deviceID: $0.id))
             })
-            DispatchQueue.main.async { [weak self] in
-                self?.inputChannelsByDevice = inputChannels
-            }
+            DispatchQueue.main.async { publish(inputChannels) }
         }
     }
 

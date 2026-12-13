@@ -1,6 +1,16 @@
 import SwiftUI
 
 enum AppTheme {
+    static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        })
+    }
+
+    enum Shadow {
+        static let soft = Color.black.opacity(0.12)
+    }
+
     enum Accent {
         static let primary = Color.accentColor
         static let fillSubtle = primary.opacity(0.10)

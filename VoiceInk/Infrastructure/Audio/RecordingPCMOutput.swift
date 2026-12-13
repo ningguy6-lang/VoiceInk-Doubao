@@ -10,6 +10,8 @@ final class RecordingPCMOutput {
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "RecordingPCMOutput")
     private var file: ExtAudioFileRef?
     private let writtenFrames = ManagedAtomic<UInt64>(0)
+    // The hardware queue reads this only after draining the serial audio processing queue.
+    private(set) var hasNonzeroSamples = false
     private var buffer = [Int16]()
     private var inputFrames: Int64 = 0
     private var convertedFrames: Int64 = 0
@@ -49,6 +51,7 @@ final class RecordingPCMOutput {
         }
         file = result
         writtenFrames.store(0, ordering: .releasing)
+        hasNonzeroSamples = false
         resetInputPosition()
     }
 
@@ -73,6 +76,9 @@ final class RecordingPCMOutput {
             for ch in 0..<channels { sum += inputSamples[offset + ch] }
             return sum / Float(channels)
         }
+        // Test the exact 16-bit samples that go to disk. A single +/-1 is enough to keep
+        // the recording, even after a route change or a long run of digital silence.
+        var sampleBits: Int16 = 0
         for i in 0..<count {
             let sample: Float
             if inputSampleRate == Self.sampleRate {
@@ -87,6 +93,7 @@ final class RecordingPCMOutput {
                 sample = a + Float(position - Double(lower)) * (b - a)
             }
             buffer[i] = sample.isFinite ? Int16(max(-32768, min(32767, sample * 32767))) : 0
+            sampleBits |= buffer[i]
         }
         lastSample = mono(Int(frameCount) - 1)
         inputFrames = end
@@ -98,6 +105,7 @@ final class RecordingPCMOutput {
                 mNumberChannels: 1, mDataByteSize: UInt32(bytes), mData: samples.baseAddress))
             let status = ExtAudioFileWrite(file, UInt32(count), &list)
             if status == noErr {
+                if sampleBits != 0 { hasNonzeroSamples = true }
                 writtenFrames.wrappingIncrement(by: UInt64(count), ordering: .releasing)
             } else {
                 logger.error("ExtAudioFileWrite failed: \(status, privacy: .public)")

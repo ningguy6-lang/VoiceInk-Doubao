@@ -189,50 +189,27 @@ struct PerformanceOptimizationTests {
         #expect(ModeFormWarmupStore.shared.snapshot.usableTranscriptionModels.isEmpty)
     }
 
-    @Test @MainActor func selectedTextAbortsImmediatelyWhenMenuCopyDisabled() async {
-        final class StubPasteboard: SelectionPasteboard {
-            var changeCount = 1
-            var captureCalls = 0
-            func capture() -> ClipboardSnapshot? {
-                captureCalls += 1
-                return nil
-            }
-            func readText() -> String? { nil }
-            func markTransient(ifUnchangedSince changeCount: Int) -> ClipboardWriteResult { .complete(changeCount: changeCount) }
-            func restore(_ snapshot: ClipboardSnapshot, ifUnchangedSince changeCount: Int) -> ClipboardWriteResult {
-                .complete(changeCount: changeCount)
-            }
-        }
-
-        var postCopyCalled = false
-        var waitCalls = 0
-        let pasteboard = StubPasteboard()
-        let environment = SelectedTextCaptureEnvironment(
-            hasAccessibilityPermission: { true },
-            frontmostProcessID: { 99999 },
-            currentProcessID: 1,
-            readSelection: { _ in .unavailable },
-            postCopy: { _ in
-                postCopyCalled = true
-                return true
-            },
-            uptime: { ProcessInfo.processInfo.systemUptime },
-            waitForClipboardChange: { waitCalls += 1 },
-            copyWait: 0.5,
-            findMenuCopy: { _ in .disabled }
-        )
-
-        let start = CFAbsoluteTimeGetCurrent()
-        let capture = SelectedTextCapture(environment: environment, pasteboard: pasteboard)
-        let text = await capture.fetchSelectedText()
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
-
-        #expect(text == nil)
-        #expect(!postCopyCalled)
-        #expect(waitCalls == 0)
-        #expect(pasteboard.captureCalls == 0)
-        print(String(format: "[Perf] SelectedText disabled Edit>Copy abort: %.3fms (saved ~500ms)", elapsedMs))
-        #expect(elapsedMs < 50)
+    @Test @MainActor func selectionIsOptionalAndNeverFallsBackToCopy() async {
+        let target = ProcessInfo.processInfo.processIdentifier + 1
+        var calls = 0
+        let disabled = await SelectedTextService.fetchSelectedText(
+            isEnabled: false, hasPermission: { true }, frontmost: { target },
+            read: { _ in calls += 1; return .text("ignored") })
+        #expect(disabled == nil)
+        #expect(calls == 0)
+        let missing = await SelectedTextService.fetchSelectedText(
+            isEnabled: true, hasPermission: { true }, frontmost: { target },
+            read: { _ in calls += 1; return .unavailable })
+        #expect(missing == nil)
+        #expect(calls == 1)
+        let selected = await SelectedTextService.fetchSelectedText(
+            isEnabled: true, hasPermission: { true }, frontmost: { target }, read: { _ in .text("  选中文字  ") })
+        #expect(selected == "选中文字")
+        var pid = target
+        let stale = await SelectedTextService.fetchSelectedText(
+            isEnabled: true, hasPermission: { true }, frontmost: { pid },
+            read: { _ in pid += 1; return .text("old") })
+        #expect(stale == nil)
     }
 
     @Test @MainActor func singleModelUsabilityMatchesFullCatalogAndRunsFaster() {

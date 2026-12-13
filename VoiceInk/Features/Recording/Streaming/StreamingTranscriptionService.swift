@@ -319,7 +319,7 @@ class StreamingTranscriptionService {
                     metrics.recordDropped(chunk.count)
                     source.finish()
                     let desc = error.localizedDescription
-                    logger.error("Failed to send audio chunk: \(desc, privacy: .public)")
+                    logger.error("Failed to send audio chunk: \(desc, privacy: .private)")
                     throw error
                 }
             }
@@ -379,7 +379,7 @@ class StreamingTranscriptionService {
                 case .sessionStarted:
                     break
                 case .error(let error):
-                    self.logger.error("Streaming event error: \(error, privacy: .public)")
+                    self.logger.error("Streaming event error: \(error, privacy: .private)")
                     self.finalCommit.continuation.finish(throwing: error)
                 }
             }

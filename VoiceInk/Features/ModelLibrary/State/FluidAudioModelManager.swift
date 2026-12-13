@@ -298,7 +298,7 @@ class FluidAudioModelManager: ObservableObject {
                 // FluidAudio validates and resumes partial downloads on the next attempt.
                 modelStateRevision += 1
             } else {
-                logger.error("❌ FluidAudio download failed for \(modelName, privacy: .public): \(error, privacy: .public)")
+                logger.error("❌ FluidAudio download failed for \(modelName, privacy: .public): \(error, privacy: .private)")
             }
         }
     }

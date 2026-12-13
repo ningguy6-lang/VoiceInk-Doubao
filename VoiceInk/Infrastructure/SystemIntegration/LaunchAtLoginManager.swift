@@ -80,7 +80,7 @@ final class LaunchAtLoginManager: ObservableObject {
 
             if let errorDescription = result.errorDescription {
                 logger.error(
-                    "Failed to \(enabled ? "enable" : "disable", privacy: .public) launch at login: \(errorDescription, privacy: .public)"
+                    "Failed to \(enabled ? "enable" : "disable", privacy: .public) launch at login: \(errorDescription, privacy: .private)"
                 )
             }
         }

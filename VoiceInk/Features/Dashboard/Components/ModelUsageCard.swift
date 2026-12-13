@@ -34,7 +34,7 @@ struct ModelUsageCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ModelPreviewCardHeader(
-                title: "AI Model Usage",
+                title: "AI Model Usage", symbol: "chart.pie",
                 infoTip: ModelUsageText.estimateInfo,
                 viewMoreHelp: String(localized: "Open detailed AI model usage"),
                 onViewMore: onViewMore

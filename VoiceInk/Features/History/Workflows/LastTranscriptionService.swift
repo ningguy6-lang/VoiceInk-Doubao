@@ -148,21 +148,15 @@ class LastTranscriptionService: ObservableObject {
                 let textToCopy =
                     result.enhancementFailure == nil && newTranscription.enhancedText?.isEmpty == false
                     ? newTranscription.enhancedText! : newTranscription.text
-                _ = ClipboardManager.copyToClipboard(textToCopy)
-
-                if let enhancementFailure = result.enhancementFailure {
-                    NotificationManager.shared.showNotification(
-                        title: EnhancementFailureFormatter.transcriptionSavedMessage(
-                            description: enhancementFailure
-                        ),
-                        type: .warning
-                    )
-                } else {
-                    NotificationManager.shared.showNotification(
-                        title: String(localized: "Copied to clipboard"),
-                        type: .success
-                    )
+                let warning = result.enhancementFailure.map {
+                    EnhancementFailureFormatter.transcriptionSavedMessage(description: $0)
                 }
+                NotificationManager.shared.showNotification(
+                    title: warning ?? "已重新识别并保存",
+                    type: warning == nil ? .success : .warning,
+                    duration: 8,
+                    actionButton: ("复制", { _ = ClipboardManager.copyToClipboard(textToCopy) })
+                )
             } catch {
                 let failure = error as NSError
                 ShortcutDiagnostics.error("utility action=retryLastTranscription result=failed domain=\(failure.domain) code=\(failure.code)")

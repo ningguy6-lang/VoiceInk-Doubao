@@ -75,7 +75,7 @@ final class AudioProcessor {
             useAssetReader = false
         } catch {
             try Task.checkCancellation()
-            logger.debug("Retrying audio import with AVAssetReader: \(error, privacy: .public)")
+            logger.debug("Retrying audio import with AVAssetReader: \(error, privacy: .private)")
             frameCount = 0
             peak = 0
             try await readUsingAssetReader(source, buffer: buffer, consume: measure)

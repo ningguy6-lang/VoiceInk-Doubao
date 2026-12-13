@@ -4,7 +4,6 @@
 
 import AppKit
 import Foundation
-import os
 
 enum AppleShortcutsError: Error, LocalizedError {
     case shortcutsCLINotAvailable
@@ -30,11 +29,6 @@ enum AppleShortcutsError: Error, LocalizedError {
 enum AppleShortcutsService {
     static let shortcutsBinaryPath = "/usr/bin/shortcuts"
     static let plainTextOutputType = "public.utf8-plain-text"
-
-    private static let logger = Logger(
-        subsystem: "com.prakashjoshipax.voiceink",
-        category: "AppleShortcutsService"
-    )
 
     static var isAvailable: Bool {
         FileManager.default.isExecutableFile(atPath: shortcutsBinaryPath)
@@ -70,76 +64,20 @@ enum AppleShortcutsService {
             throw AppleShortcutsError.shortcutsCLINotAvailable
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: shortcutsBinaryPath)
-                process.arguments = ["list"]
-                process.standardInput = FileHandle.nullDevice
-
-                let outputPipe = Pipe()
-                let errorPipe = Pipe()
-                process.standardOutput = outputPipe
-                process.standardError = errorPipe
-
-                let semaphore = DispatchSemaphore(value: 0)
-                process.terminationHandler = { _ in semaphore.signal() }
-
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(throwing: AppleShortcutsError.listFailed(error.localizedDescription))
-                    return
-                }
-
-                let readGroup = DispatchGroup()
-                let dataLock = NSLock()
-                var stdoutData = Data()
-                var stderrData = Data()
-
-                readGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                    dataLock.lock()
-                    stdoutData = data
-                    dataLock.unlock()
-                    readGroup.leave()
-                }
-
-                readGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    let data = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                    dataLock.lock()
-                    stderrData = data
-                    dataLock.unlock()
-                    readGroup.leave()
-                }
-
-                if semaphore.wait(timeout: .now() + timeout) == .timedOut {
-                    if process.isRunning {
-                        process.terminate()
-                        _ = semaphore.wait(timeout: .now() + 1)
-                    }
-                    _ = readGroup.wait(timeout: .now() + 1)
-                    continuation.resume(throwing: AppleShortcutsError.listTimedOut)
-                    return
-                }
-
-                _ = readGroup.wait(timeout: .now() + 2)
-
-                dataLock.lock()
-                let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-                let stderr = String(data: stderrData, encoding: .utf8) ?? ""
-                dataLock.unlock()
-
-                guard process.terminationStatus == 0 else {
-                    logger.error("shortcuts list failed status=\(process.terminationStatus, privacy: .public) stderr=\(stderr, privacy: .public)")
-                    continuation.resume(throwing: AppleShortcutsError.listFailed(stderr))
-                    return
-                }
-
-                continuation.resume(returning: parseShortcutListOutput(stdout))
-            }
+        do {
+            let result = try await CommandProcess(
+                executable: URL(fileURLWithPath: shortcutsBinaryPath), arguments: ["list"],
+                environment: { ShellCommandEnvironment.systemEnvironment() }
+            ).run(timeout: timeout)
+            return parseShortcutListOutput(result.stdout)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch CustomCommandDeliveryError.timeout {
+            throw AppleShortcutsError.listTimedOut
+        } catch CustomCommandDeliveryError.nonZeroExit {
+            throw AppleShortcutsError.listFailed("")
+        } catch {
+            throw AppleShortcutsError.listFailed(error.localizedDescription)
         }
     }
 
@@ -151,6 +89,7 @@ enum AppleShortcutsService {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: shortcutsBinaryPath)
                 process.arguments = ["view", name]
+                process.environment = ShellCommandEnvironment.systemEnvironment()
                 process.standardInput = FileHandle.nullDevice
                 process.standardOutput = FileHandle.nullDevice
                 process.standardError = FileHandle.nullDevice

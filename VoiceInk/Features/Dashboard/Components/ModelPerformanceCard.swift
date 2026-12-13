@@ -23,7 +23,7 @@ struct ModelPerformanceCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             ModelPreviewCardHeader(
-                title: "AI Model Performance",
+                title: "AI Model Performance", symbol: "timer",
                 viewMoreHelp: String(localized: "Open detailed model performance"),
                 onViewMore: onViewMore
             )

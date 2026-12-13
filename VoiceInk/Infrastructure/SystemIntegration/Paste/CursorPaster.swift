@@ -1,397 +1,161 @@
 import AppKit
-import Carbon
-import Foundation
-import os
 
-class CursorPaster {
-    private typealias ClipboardItemSnapshot = [(NSPasteboard.PasteboardType, Data)]
-    private typealias ClipboardSnapshot = [ClipboardItemSnapshot]
-    private static let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "CursorPaster")
-
+@MainActor
+enum CursorPaster {
     enum PasteResult: Equatable {
         case commandPosted
         case commandNotPosted
         case commandPartiallyPosted
+        case interrupted
 
-        var didPostPasteCommand: Bool {
-            self == .commandPosted
+        /// Never touch the pasteboard on a successful, stale, cancelled or partial delivery.
+        func copyIfFailed(
+            transcription: String?, enabled: Bool, isCurrent: Bool, write: (String) -> Bool
+        ) -> Bool {
+            guard self == .commandNotPosted, enabled, isCurrent, !Task.isCancelled,
+                let transcription, !transcription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return false }
+            return write(transcription)
         }
     }
 
     struct PasteOutcome {
         let result: PasteResult
-        let autoLearnGeneration: UInt64?
+        var autoLearnGeneration: UInt64?
+        var targetPID: pid_t?
+        var requestID: UUID?
+
+        @MainActor var canSend: Bool {
+            result == .commandPosted && requestID != nil && targetPID != nil
+                && targetPID == CursorPaster.frontmostPID && requestID == CursorPaster.latestRequestID
+        }
     }
 
-    private static let activeAppPrePasteDelay: TimeInterval = 0.12
-    private static let nonActivatingPrePasteDelay: TimeInterval = 0.015
-    private static let pasteShortcutEventDelay: TimeInterval = 0.003
-    private static let minimumClipboardRestoreDelay: TimeInterval = 0.25
-
-    private struct PendingClipboardRestore {
-        let task: Task<Void, Never>
-        let savedContents: ClipboardSnapshot
-        let expectedText: String
-        let sessionID: String
-    }
-
-    @MainActor
+    private static var latestRequestID: UUID?
     private static var pasteExecutionTask: Task<Void, Never>?
-    @MainActor
-    private static var pendingClipboardRestore: PendingClipboardRestore?
     private static let textContextReader = PasteTextContextReader()
-
-    @MainActor
-    static var effectivePrePasteDelay: TimeInterval {
-        NSApp.isActive ? activeAppPrePasteDelay : nonActivatingPrePasteDelay
-    }
+    private static var frontmostPID: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
     static func pasteAtCursor(_ text: String) {
-        Task {
-            let pasteTask = await MainActor.run {
-                startPasteAtCursor(text)
-            }
-            _ = await pasteTask.value
-        }
+        startPasteAtCursor(text)
     }
 
-    @MainActor
+    /// Only live transcription delivery supplies the original (un-padded) failure text.
     @discardableResult
-    static func startPasteAtCursor(_ text: String, sendKey: FinishAndSendKey = .none) -> Task<PasteOutcome, Never> {
-        let requestedAt = ProcessInfo.processInfo.systemUptime
-        let previousExecutionTask = pasteExecutionTask
-        let sessionTask = Task { @MainActor in
-            await previousExecutionTask?.value
-            return await performPasteSession(text, sendKey: sendKey, requestedAt: requestedAt)
+    static func startPasteAtCursor(
+        _ text: String, sendKey: FinishAndSendKey = .none, transcriptionOnFailure: String? = nil,
+        targetCheck: (@MainActor () async -> Bool)? = nil
+    ) -> Task<PasteOutcome, Never> {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return Task { PasteOutcome(result: .interrupted) }
         }
-
-        // Serialize only actual paste event posting (~15–25ms), never blocking on a 2s clipboard restore sleep.
-        pasteExecutionTask = Task { @MainActor in
-            _ = await sessionTask.value
+        let requestID = UUID()
+        latestRequestID = requestID
+        let previous = pasteExecutionTask
+        let target = NSApp.isActive ? nil : frontmostPID
+        let task = Task { @MainActor in
+            await previous?.value
+            return await performPasteSession(
+                text, sendKey: sendKey, requestID: requestID,
+                target: target, transcriptionOnFailure: transcriptionOnFailure, targetCheck: targetCheck
+            )
         }
-
-        return sessionTask
+        pasteExecutionTask = Task { _ = await task.value }
+        return task
     }
 
-    @MainActor
-    private static func performPasteSession(_ text: String, sendKey: FinishAndSendKey, requestedAt: TimeInterval) async
-        -> PasteOutcome
-    {
-        let startedAt = ProcessInfo.processInfo.systemUptime
-        let queueWaitMs = elapsedMilliseconds(since: requestedAt)
-        let sessionID = UUID().uuidString
+    private static func performPasteSession(
+        _ text: String, sendKey: FinishAndSendKey, requestID: UUID,
+        target: pid_t?, transcriptionOnFailure: String?, targetCheck: (@MainActor () async -> Bool)?
+    ) async -> PasteOutcome {
         let method = PasteMethod.current()
-        let prePasteDelay = effectivePrePasteDelay
-        let originalText = method.usesClipboard ? text : DirectTextTyper.normalizedText(text)
-        var textToDeliver = originalText
-        let smartPunctuation = UserDefaults.standard.bool(forKey: SmartPunctuation.settingsKey)
-        let pasteboard: NSPasteboard? = method.usesClipboard ? NSPasteboard.general : nil
-        if smartPunctuation {
-            // Settle focus before reading, rather than retaining context across the paste delay.
-            if method.usesClipboard || method == .remoteTyping { await wait(prePasteDelay) }
-            if let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-                let snapshot = await textContextReader.read(processID: processID) {
-                let adjusted = SmartPunctuation.adjusted(originalText, context: snapshot.context)
-                if adjusted != originalText {
-                    let current = await textContextReader.read(processID: processID)
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier == processID,
-                        PasteTextContextReader.matches(snapshot, current) {
-                        textToDeliver = adjusted
+        // Allow a dismissed panel to give focus back to the previous application.
+        if target == nil {
+            try? await Task.sleep(for: .milliseconds(120))
+        } else if method == .remoteTyping {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        let pid = target ?? frontmostPID
+        func isCurrent() -> Bool {
+            !Task.isCancelled && latestRequestID == requestID && frontmostPID == pid
+        }
+        func canType() async -> Bool {
+            guard isCurrent() else { return false }
+            if let targetCheck, !(await targetCheck()) { return false }
+            return isCurrent()
+        }
+        guard await canType() else { return PasteOutcome(result: .interrupted) }
+        let hasPermission = ControlPermission.isGranted
+        var typed = DirectTextTyper.normalizedText(text)
+        var result = PasteResult.commandNotPosted
+        if let pid, hasPermission {
+            if targetCheck == nil, UserDefaults.standard.bool(forKey: SmartPunctuation.settingsKey),
+                let snapshot = await textContextReader.read(processID: pid), isCurrent() {
+                let adjusted = SmartPunctuation.adjusted(typed, context: snapshot.context)
+                if adjusted != typed, let current = await textContextReader.read(processID: pid),
+                    PasteTextContextReader.matches(snapshot, current) {
+                    typed = adjusted
+                }
+            }
+            guard isCurrent() else { return PasteOutcome(result: .interrupted) }
+            switch method {
+            case .directTyping:
+                switch await DirectTextTyper.type(typed, isTargetCurrent: canType) {
+                case .posted: result = .commandPosted
+                case .notPosted: result = .commandNotPosted
+                case .partiallyPosted: result = .commandPartiallyPosted
+                }
+            case .remoteTyping:
+                if let prepared = RemoteTextTyper.textForTyping(typed) {
+                    typed = prepared
+                    switch await RemoteTextTyper.type(typed, sendKey: sendKey, isTargetCurrent: canType) {
+                    case .posted: result = .commandPosted
+                    case .notPosted, .unsupportedCharacters: result = .commandNotPosted
+                    case .partiallyPosted: result = .commandPartiallyPosted
                     }
                 }
             }
         }
-        if method == .remoteTyping, let prepared = RemoteTextTyper.textForTyping(textToDeliver) {
-            // Auto Learn should observe what was actually typed, while history
-            // keeps the original transcript unchanged.
-            textToDeliver = prepared
-        }
-        let shouldRestoreClipboard = pasteboard != nil
-            && UserDefaults.standard.bool(forKey: "restoreClipboardAfterPaste")
-        let savedContents: ClipboardSnapshot
-        if let pasteboard {
-            // Cancel any pending restore from an immediately preceding dictation and inherit
-            // its pre-VoiceInk snapshot if the pasteboard still belongs to VoiceInk.
-            let inheritedSnapshot: ClipboardSnapshot?
-            if let pending = pendingClipboardRestore {
-                pending.task.cancel()
-                pendingClipboardRestore = nil
-                if pasteboardStillOwnedByPasteSession(
-                    pasteboard,
-                    expectedText: pending.expectedText,
-                    sessionID: pending.sessionID
-                ) {
-                    inheritedSnapshot = pending.savedContents
-                } else {
-                    inheritedSnapshot = nil
-                }
+        guard isCurrent() else { return PasteOutcome(result: .interrupted) }
+        var outcome = PasteOutcome(result: result, targetPID: pid, requestID: requestID)
+        switch result {
+        case .commandPosted:
+            if targetCheck == nil, AutoLearnSettings.isEnabled {
+                outcome.autoLearnGeneration = await AutoLearnService.shared.pasteDidFinish(
+                    text: typed, processID: pid, commandPosted: true
+                )
+            }
+        case .commandNotPosted:
+            if targetCheck != nil { break }
+            let copied = result.copyIfFailed(
+                transcription: transcriptionOnFailure, enabled: UserDefaults.standard.bool(forKey: "keepFailedPaste"),
+                isCurrent: isCurrent(), write: ClipboardManager.copyFailedTranscription
+            )
+            let message = copied ? "未能键入，转写结果已复制到本机剪贴板" : "未能键入，请检查输入位置和键入方式"
+            if hasPermission {
+                NotificationManager.shared.showNotification(title: message, type: .warning, duration: 5)
             } else {
-                inheritedSnapshot = nil
-            }
-
-            if shouldRestoreClipboard {
-                savedContents = inheritedSnapshot ?? snapshotClipboard(from: pasteboard)
-            } else {
-                savedContents = []
-            }
-
-            guard
-                ClipboardManager.setClipboard(
-                    textToDeliver,
-                    transient: shouldRestoreClipboard,
-                    sessionID: shouldRestoreClipboard ? sessionID : nil
-                )
-            else {
-                logger.error("Failed to prepare clipboard for paste id=\(sessionID, privacy: .public)")
-                return PasteOutcome(result: .commandNotPosted, autoLearnGeneration: nil)
-            }
-
-            if !smartPunctuation { await wait(prePasteDelay) }
-        } else {
-            savedContents = []
-            if method == .remoteTyping && !smartPunctuation { await wait(prePasteDelay) }
-        }
-
-        let application = NSWorkspace.shared.frontmostApplication
-        let appIdentifier = application?.bundleIdentifier ?? "unknown"
-        let focusDiagnostics = PasteFocusDiagnostics(sessionID: sessionID)
-        focusDiagnostics.captureAroundPaste(processID: application?.processIdentifier, appIdentifier: appIdentifier)
-        let pasteResult = await deliverText(textToDeliver, method: method, sendKey: sendKey, sessionID: sessionID)
-        focusDiagnostics.captureAfterPaste(
-            commandPosted: pasteResult.didPostPasteCommand,
-            commandProcessID: application?.processIdentifier
-        )
-        logger.notice(
-            "Paste id=\(sessionID, privacy: .public) app=\(appIdentifier, privacy: .public) method=\(method.rawValue, privacy: .public) commandPosted=\(pasteResult.didPostPasteCommand, privacy: .public) queueMs=\(queueWaitMs, privacy: .public) elapsedMs=\(elapsedMilliseconds(since: startedAt), privacy: .public)"
-        )
-        let autoLearnGeneration: UInt64?
-        if AutoLearnSettings.isEnabled {
-            autoLearnGeneration = await AutoLearnService.shared.pasteDidFinish(
-                text: textToDeliver,
-                processID: application?.processIdentifier,
-                commandPosted: pasteResult.didPostPasteCommand
-            )
-        } else {
-            autoLearnGeneration = nil
-        }
-        if shouldRestoreClipboard, let pasteboard {
-            let restoreTask = scheduleClipboardRestore(
-                savedContents,
-                expectedText: textToDeliver,
-                sessionID: sessionID,
-                on: pasteboard
-            )
-            pendingClipboardRestore = PendingClipboardRestore(
-                task: restoreTask,
-                savedContents: savedContents,
-                expectedText: textToDeliver,
-                sessionID: sessionID
-            )
-        }
-
-        return PasteOutcome(result: pasteResult, autoLearnGeneration: autoLearnGeneration)
-    }
-
-    private static func snapshotClipboard(from pasteboard: NSPasteboard) -> ClipboardSnapshot {
-        (pasteboard.pasteboardItems ?? []).map { item in
-            item.types.compactMap { type in
-                if let data = item.data(forType: type) {
-                    return (type, data)
-                }
-                return nil
-            }
-        }
-    }
-
-    @MainActor
-    private static func deliverText(
-        _ text: String, method: PasteMethod, sendKey: FinishAndSendKey, sessionID: String
-    ) async -> PasteResult {
-        switch method {
-        case .appleScript:
-            return pasteUsingAppleScript(sessionID: sessionID) ? .commandPosted : .commandNotPosted
-        case .standard:
-            return await pasteFromClipboard(sessionID: sessionID)
-        case .remoteTyping:
-            switch await RemoteTextTyper.type(text, sendKey: sendKey) {
-            case .posted:
-                return .commandPosted
-            case .notPosted:
-                if !text.isEmpty {
-                    NotificationManager.shared.showNotification(
-                        title: String(localized: "Remote typing could not start. Check Accessibility access and keyboard layout."),
-                        type: .error
-                    )
-                }
-                return .commandNotPosted
-            case .unsupportedCharacters:
                 NotificationManager.shared.showNotification(
-                    title: String(localized: "Remote typing could not find any characters it can type."),
-                    type: .error
+                    title: message + "。请允许 VoiceInk 使用" + ControlPermission.settingsName + "。",
+                    type: .error, duration: 7,
+                    actionButton: (String(localized: "Open Settings"), ControlPermission.openSettings)
                 )
-                return .commandNotPosted
-            case .partiallyPosted:
-                NotificationManager.shared.showNotification(
-                    title: String(localized: "Remote typing was interrupted. Check the destination before retrying."),
-                    type: .error
-                )
-                return .commandPartiallyPosted
             }
-        case .directTyping:
-            // Never retry partial typing: a retry could duplicate text.
-            let result: PasteResult
-            switch await DirectTextTyper.type(text) {
-            case .posted: result = .commandPosted
-            case .notPosted: result = .commandNotPosted
-            case .partiallyPosted: result = .commandPartiallyPosted
-            }
-            return result
+        case .commandPartiallyPosted:
+            NotificationManager.shared.showNotification(
+                title: "键入中断，请检查输入框。已暂停自动发送。", type: .warning, duration: 5
+            )
+        case .interrupted:
+            break
         }
-    }
-
-    @MainActor
-    private static func scheduleClipboardRestore(
-        _ savedContents: ClipboardSnapshot,
-        expectedText: String,
-        sessionID: String,
-        on pasteboard: NSPasteboard
-    ) -> Task<Void, Never> {
-        let delay = min(
-            max(
-                UserDefaults.standard.double(forKey: "clipboardRestoreDelay"),
-                minimumClipboardRestoreDelay
-            ),
-            5.0
-        )
-        return Task { @MainActor in
-            await wait(delay)
-            guard !Task.isCancelled else { return }
-            if pendingClipboardRestore?.sessionID == sessionID {
-                pendingClipboardRestore = nil
-            }
-            guard pasteboardStillOwnedByPasteSession(pasteboard, expectedText: expectedText, sessionID: sessionID)
-            else {
-                logger.notice("Clipboard restore skipped: clipboard changed id=\(sessionID, privacy: .public)")
-                return
-            }
-            pasteboard.clearContents()
-            if !savedContents.isEmpty, !pasteboard.writeObjects(pasteboardItems(from: savedContents)) {
-                logger.error("Clipboard restore failed id=\(sessionID, privacy: .public)")
-                return
-            }
-            logger.notice("Clipboard restored id=\(sessionID, privacy: .public)")
-        }
-    }
-
-    private static func pasteboardStillOwnedByPasteSession(
-        _ pasteboard: NSPasteboard,
-        expectedText: String,
-        sessionID: String
-    ) -> Bool {
-        pasteboard.string(forType: .string) == expectedText
-            && pasteboard.string(forType: ClipboardManager.pasteSessionType) == sessionID
-    }
-
-    private static func pasteboardItems(from snapshot: ClipboardSnapshot) -> [NSPasteboardItem] {
-        snapshot.map { itemSnapshot in
-            let item = NSPasteboardItem()
-            for (type, data) in itemSnapshot {
-                item.setData(data, forType: type)
-            }
-            return item
-        }
-    }
-
-    // MARK: - AppleScript paste
-
-    // "X – QWERTY ⌘" layouts remap to QWERTY when Command is held, so keystroke "v" resolves
-    // the wrong key code. key code 9 (physical V) bypasses layout translation for those layouts.
-    private static func makeScript(_ source: String) -> NSAppleScript? {
-        let script = NSAppleScript(source: source)
-        var error: NSDictionary?
-        script?.compileAndReturnError(&error)
-        return script
-    }
-
-    private static let pasteScriptKeystroke = makeScript(
-        "tell application \"System Events\" to keystroke \"v\" using command down")
-    private static let pasteScriptKeyCode = makeScript(
-        "tell application \"System Events\" to key code 9 using command down")
-
-    @MainActor
-    private static var layoutSwitchesToQWERTYOnCommand: Bool {
-        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
-        guard let nameRef = TISGetInputSourceProperty(source, kTISPropertyLocalizedName) else { return false }
-        return (Unmanaged<CFString>.fromOpaque(nameRef).takeUnretainedValue() as String).hasSuffix("⌘")
-    }
-
-    @MainActor
-    private static func pasteUsingAppleScript(sessionID: String) -> Bool {
-        guard let script = layoutSwitchesToQWERTYOnCommand ? pasteScriptKeyCode : pasteScriptKeystroke else {
-            logger.error("AppleScript paste script is unavailable id=\(sessionID, privacy: .public)")
-            return false
-        }
-
-        var error: NSDictionary?
-        script.executeAndReturnError(&error)
-        if let error {
-            logger.error("AppleScript paste failed id=\(sessionID, privacy: .public): \(String(describing: error), privacy: .public)")
-        }
-        return error == nil
-    }
-
-    // MARK: - CGEvent paste
-
-    // Posts Cmd+V via CGEvent without modifying the active input source.
-    @MainActor
-    private static func pasteFromClipboard(sessionID: String) async -> PasteResult {
-        guard AXIsProcessTrusted() else {
-            logger.error("Accessibility permission is required to paste with simulated key events id=\(sessionID, privacy: .public)")
-            return .commandNotPosted
-        }
-
-        let source = CGEventSource(stateID: .privateState)
-
-        guard let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: true),
-            let vDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
-            let vUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false),
-            let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: false)
-        else {
-            logger.error("Failed to create Cmd+V keyboard events id=\(sessionID, privacy: .public)")
-            return .commandNotPosted
-        }
-
-        cmdDown.flags = .maskCommand
-        vDown.flags = .maskCommand
-        vUp.flags = .maskCommand
-        cmdUp.flags = []
-
-        cmdDown.post(tap: .cghidEventTap)
-        await wait(pasteShortcutEventDelay)
-        vDown.post(tap: .cghidEventTap)
-        await wait(pasteShortcutEventDelay)
-        vUp.post(tap: .cghidEventTap)
-        await wait(pasteShortcutEventDelay)
-        cmdUp.post(tap: .cghidEventTap)
-
-        return .commandPosted
-    }
-
-    private static func elapsedMilliseconds(since start: TimeInterval) -> Int {
-        Int((ProcessInfo.processInfo.systemUptime - start) * 1_000)
-    }
-
-    private static func wait(_ seconds: TimeInterval) async {
-        guard seconds > 0 else { return }
-        let nanoseconds = UInt64(seconds * 1_000_000_000)
-        try? await Task.sleep(nanoseconds: nanoseconds)
+        return outcome
     }
 
     // MARK: - Send Key
 
     static func performSendKey(_ key: FinishAndSendKey) {
         guard key.isEnabled else { return }
-        guard AXIsProcessTrusted() else { return }
+        guard ControlPermission.isGranted else { return }
 
         let source = CGEventSource(stateID: .privateState)
         let enterDown = CGEvent(keyboardEventSource: source, virtualKey: 0x24, keyDown: true)

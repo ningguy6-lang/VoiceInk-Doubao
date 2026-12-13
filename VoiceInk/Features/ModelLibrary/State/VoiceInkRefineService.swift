@@ -133,7 +133,7 @@ final class VoiceInkRefineService: ObservableObject {
             NotificationCenter.default.post(name: .AppSettingsDidChange, object: nil)
         } catch {
             downloadError = error.localizedDescription
-            logger.error("Failed to delete VoiceInk Refine: \(error.localizedDescription, privacy: .public)")
+            logger.error("Failed to delete VoiceInk Refine: \(error.localizedDescription, privacy: .private)")
         }
     }
 
@@ -174,7 +174,7 @@ final class VoiceInkRefineService: ObservableObject {
         } catch is CancellationError {
         } catch {
             logger.error(
-                "Background model preparation failed: \(error.localizedDescription, privacy: .public)"
+                "Background model preparation failed: \(error.localizedDescription, privacy: .private)"
             )
         }
     }
@@ -235,7 +235,7 @@ final class VoiceInkRefineService: ObservableObject {
                     cleanupCancelledDownload()
                 } else {
                     downloadError = error.localizedDescription
-                    logger.error("Failed to download VoiceInk Refine: \(error.localizedDescription, privacy: .public)")
+                    logger.error("Failed to download VoiceInk Refine: \(error.localizedDescription, privacy: .private)")
                 }
             }
         #else

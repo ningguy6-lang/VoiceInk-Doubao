@@ -80,11 +80,9 @@ enum AppDefaults {
             OnboardingSettings.completedV2Key: false,
             OnboardingSettings.preparedV2Key: false,
 
-            // Clipboard
-            "restoreClipboardAfterPaste": true,
-            "clipboardRestoreDelay": 2.0,
+            // Text input
+            "keepFailedPaste": true,
             SmartPunctuation.settingsKey: false,
-            "useAppleScriptPaste": false,
 
             // Audio & Media
             "isSystemMuteEnabled": true,

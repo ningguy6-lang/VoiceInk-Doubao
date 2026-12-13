@@ -94,14 +94,17 @@ struct GeneralBackup: Codable {
     let audioResumptionDelay: Double?
     let isTextFormattingEnabled: Bool?
     let isExperimentalFeaturesEnabled: Bool?
-    let restoreClipboardAfterPaste: Bool?
-    let clipboardRestoreDelay: Double?
+    let startSoundVolume: Double?
+    let stopSoundVolume: Double?
+    let keepFailedPaste: Bool?
     let pasteMethod: String?
     let smartPunctuationEnabled: Bool?
     let finishAndSendKey: String?
     let isAutoLearnDictionaryEnabled: Bool?
     let autoLearnMinimumCorrections: Int?
     let autoLearnAIReviewMode: String?
+    let defaultDoubleTap: RecordingDoubleTapSettings?
+    let secondaryDoubleTap: RecordingDoubleTapSettings?
 }
 
 struct WordBackup: Codable {
@@ -117,6 +120,7 @@ struct BackupFile: Codable {
     let customPrompts: [CustomPrompt]
     let modeConfigs: [ModeConfig]
     let modeShortcuts: [String: ShortcutBackup]?
+    let modeGestures: [String: RecordingGestureOverride]?
     let vocabularyWords: [WordBackup]?
     let wordReplacements: [String: String]?
     let generalSettings: GeneralBackup?
@@ -124,7 +128,7 @@ struct BackupFile: Codable {
     let customCloudModels: [CustomModelBackup]?
 
     private enum CodingKeys: String, CodingKey {
-        case version, customPrompts, modeConfigs, modeShortcuts, vocabularyWords, wordReplacements, generalSettings,
+        case version, customPrompts, modeConfigs, modeShortcuts, modeGestures, vocabularyWords, wordReplacements, generalSettings,
             customEmojis, customCloudModels
         case legacyModeConfigs = "powerModeConfigs"
         case legacyModeShortcuts = "powerModeShortcuts"
@@ -133,12 +137,14 @@ struct BackupFile: Codable {
     init(
         version: String, customPrompts: [CustomPrompt], modeConfigs: [ModeConfig],
         modeShortcuts: [String: ShortcutBackup]?, vocabularyWords: [WordBackup]?, wordReplacements: [String: String]?,
-        generalSettings: GeneralBackup?, customEmojis: [String]?, customCloudModels: [CustomModelBackup]?
+        generalSettings: GeneralBackup?, customEmojis: [String]?, customCloudModels: [CustomModelBackup]?,
+        modeGestures: [String: RecordingGestureOverride]? = nil
     ) {
         self.version = version
         self.customPrompts = customPrompts
         self.modeConfigs = modeConfigs
         self.modeShortcuts = modeShortcuts
+        self.modeGestures = modeGestures
         self.vocabularyWords = vocabularyWords
         self.wordReplacements = wordReplacements
         self.generalSettings = generalSettings
@@ -157,6 +163,7 @@ struct BackupFile: Codable {
         modeShortcuts =
             try container.decodeIfPresent([String: ShortcutBackup].self, forKey: .modeShortcuts)
             ?? container.decodeIfPresent([String: ShortcutBackup].self, forKey: .legacyModeShortcuts)
+        modeGestures = try container.decodeIfPresent([String: RecordingGestureOverride].self, forKey: .modeGestures)
         vocabularyWords = try container.decodeIfPresent([WordBackup].self, forKey: .vocabularyWords)
         wordReplacements = try container.decodeIfPresent([String: String].self, forKey: .wordReplacements)
         generalSettings = try container.decodeIfPresent(GeneralBackup.self, forKey: .generalSettings)
@@ -170,6 +177,7 @@ struct BackupFile: Codable {
         try container.encode(customPrompts, forKey: .customPrompts)
         try container.encode(modeConfigs, forKey: .modeConfigs)
         try container.encodeIfPresent(modeShortcuts, forKey: .modeShortcuts)
+        try container.encodeIfPresent(modeGestures, forKey: .modeGestures)
         try container.encodeIfPresent(vocabularyWords, forKey: .vocabularyWords)
         try container.encodeIfPresent(wordReplacements, forKey: .wordReplacements)
         try container.encodeIfPresent(generalSettings, forKey: .generalSettings)

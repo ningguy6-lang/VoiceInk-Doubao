@@ -13,12 +13,18 @@ struct ModeScriptEditorSection: View {
     @Binding var scriptArguments: String
     @Binding var appleShortcutName: String
     @Binding var appleShortcutOutputHandling: AppleShortcutOutputHandling
+    @Binding var timeLimits: CommandTimeLimits
+    let usesParameters: Bool
+    let useReminder: () -> Void
+    var isLibraryAction = false
+    @State private var confirmReplacement = false
 
     @State private var isDropTargeted = false
     @State private var importWarning: String?
     @State private var isTestRunnerExpanded = false
     @State private var testInputText = "测试文本：你好 VoiceInk"
-    @State private var isRunningTest = false
+    @State private var runningTestID: UUID?
+    private var isRunningTest: Bool { runningTestID != nil }
     @State private var testResult: ScriptTestRunResult?
     @State private var availableShortcuts: [String] = []
     @State private var isLoadingShortcuts = false
@@ -39,7 +45,8 @@ struct ModeScriptEditorSection: View {
             scriptArguments: scriptArguments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : scriptArguments,
             appleShortcutName: appleShortcutName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? nil : appleShortcutName,
-            appleShortcutOutputHandling: appleShortcutOutputHandling
+            appleShortcutOutputHandling: appleShortcutOutputHandling,
+            timeLimits: timeLimits
         )
     }
 
@@ -74,7 +81,11 @@ struct ModeScriptEditorSection: View {
             case .scriptFile:
                 scriptFileArea
             case .inlineScript:
-                inlineScriptArea
+                if inlineCommand == ScriptReminder.source {
+                    reminderArea
+                } else {
+                    inlineScriptArea
+                }
             }
 
             if let importWarning {
@@ -90,16 +101,25 @@ struct ModeScriptEditorSection: View {
                 }
             }
 
-            Text(
-                sourceKind == .appleShortcut
-                    ? "最终文本会作为「快捷指令输入」传入；在系统「快捷指令」App 中可直接使用「快捷指令输入」变量接收。"
-                    : "最终文本通过标准输入 stdin 与环境变量 $VOICEINK_TRANSCRIPT 传给脚本。"
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+            CommandTimeLimitPicker(source: sourceKind, limit: $timeLimits[sourceKind])
+                .id(sourceKind)
 
-            testRunnerDisclosure
+            if !isLibraryAction && !usesParameters && !currentCustomCommand.isReminder {
+                Text(
+                    sourceKind == .appleShortcut
+                        ? "最终文本会作为「快捷指令输入」传入，可直接使用这个变量接收。"
+                        : "最终文本通过标准输入 stdin 与环境变量 $VOICEINK_TRANSCRIPT 传给脚本。"
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                testRunnerDisclosure
+            }
+        }
+        .confirmationDialog("用语音提醒模板替换现有代码和参数？", isPresented: $confirmReplacement,
+                            titleVisibility: .visible) {
+            Button("替换为语音提醒", role: .destructive) { useReminder() }
+            Button("取消", role: .cancel) {}
         }
         .task(id: sourceKind == .appleShortcut) {
             guard sourceKind == .appleShortcut, !hasLoadedShortcutsOnce else { return }
@@ -385,7 +405,8 @@ struct ModeScriptEditorSection: View {
             Divider().opacity(0.5)
 
             VStack(alignment: .leading, spacing: 5) {
-                TextField("可选附加参数（例如 --lang zh）", text: $scriptArguments)
+                TextField(usesParameters ? "附加参数，例如 --title {{title}}" : "可选附加参数（例如 --lang zh）",
+                          text: $scriptArguments)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12, design: .monospaced))
 
@@ -417,6 +438,26 @@ struct ModeScriptEditorSection: View {
 
     // MARK: - Inline Script Mode
 
+    private var reminderArea: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("语音提醒", systemImage: "bell.badge.fill")
+                .font(.body.weight(.semibold)).foregroundStyle(WorkspaceSurface.iris)
+            Text("说出事项和时间，添加到系统「提醒事项」的默认列表。首次使用可能需要允许自动化。")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                DisclosureGroup("查看脚本") {
+                    Text(ScriptReminder.source).font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button("改用自定义代码") { inlineCommand = "" }.buttonStyle(.link).fixedSize()
+            }
+            .font(.callout)
+        }
+        .padding(12)
+        .background(WorkspaceSurface.iris.opacity(0.07), in: RoundedRectangle(cornerRadius: 9))
+    }
+
     private var inlineScriptArea: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -429,6 +470,14 @@ struct ModeScriptEditorSection: View {
                 .controlSize(.small)
 
                 Menu {
+                    Button("语音提醒（AI 提取参数）") {
+                        if inlineCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !usesParameters {
+                            useReminder()
+                        } else {
+                            confirmReplacement = true
+                        }
+                    }
+                    Divider()
                     ForEach(CustomCommandTemplate.allCases) { template in
                         Button(template.displayName) {
                             inlineCommand = template.command
@@ -471,7 +520,11 @@ struct ModeScriptEditorSection: View {
                         .font(.system(size: 12))
 
                     Button {
-                        runScriptTest()
+                        if let runningTestID {
+                            ScriptExecutionPool.shared.cancel(runningTestID)
+                        } else {
+                            runScriptTest()
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             if isRunningTest {
@@ -481,12 +534,12 @@ struct ModeScriptEditorSection: View {
                                 Image(systemName: "play.fill")
                                     .font(.system(size: 10))
                             }
-                            Text(isRunningTest ? "运行中" : "试跑")
+                            Text(isRunningTest ? "停止" : "试跑")
                         }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(!currentCustomCommand.isConfigured || isRunningTest)
+                    .disabled(!currentCustomCommand.isConfigured && !isRunningTest)
                 }
 
                 if let testResult {
@@ -565,7 +618,13 @@ struct ModeScriptEditorSection: View {
     @discardableResult
     private func loadFileContentIntoInline(at url: URL) -> Bool {
         do {
-            let data = try Data(contentsOf: url)
+            guard (try url.resolvingSymlinksInPath().resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+                importWarning = "请选择本地脚本文件。"
+                return false
+            }
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let data = try file.read(upToCount: 512 * 1024 + 1) ?? Data()
             guard data.count <= 512 * 1024 else {
                 importWarning = "文件超过 512 KB，建议切换到「脚本文件」模式直接关联运行。"
                 return false
@@ -642,19 +701,19 @@ struct ModeScriptEditorSection: View {
     }
 
     private func runScriptTest() {
+        guard !usesParameters, !currentCustomCommand.isReminder else { return }
         let command = currentCustomCommand
         let sample = testInputText
-        isRunningTest = true
         testResult = nil
         let start = Date()
-        let timeout: TimeInterval = command.sourceKind == .appleShortcut ? 25 : 10
 
-        Task {
+        runningTestID = ScriptExecutionPool.shared.start(onFinish: { id in
+            if runningTestID == id { runningTestID = nil }
+        }) { id in
             do {
-                let result = try await CustomCommandDeliveryRunner.run(
-                    customCommand: command,
-                    timeout: timeout,
-                    context: CustomCommandDeliveryContext(transcript: sample)
+                let result = try await ScriptExecutionPool.shared.runCommand(
+                    command, id: id, context: .init(transcript: sample),
+                    title: "试跑 · " + command.sourceKind.title, testing: true
                 )
                 let elapsedMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
                 let combinedOutput = [
@@ -673,25 +732,19 @@ struct ModeScriptEditorSection: View {
                         : "（快捷指令已执行，无返回文本）")
                     : "（无标准输出）"
 
-                await MainActor.run {
-                    isRunningTest = false
-                    testResult = ScriptTestRunResult(
-                        succeeded: true,
-                        summary: "执行成功（退出码 0 · \(elapsedMs) ms）",
-                        output: combinedOutput.isEmpty ? emptyOutputPlaceholder : combinedOutput
-                    )
-                }
+                testResult = ScriptTestRunResult(
+                    succeeded: true,
+                    summary: "执行成功（退出码 0 · \(elapsedMs) ms）",
+                    output: combinedOutput.isEmpty ? emptyOutputPlaceholder : combinedOutput
+                )
+            } catch is CancellationError {
+                testResult = ScriptTestRunResult(succeeded: false, summary: "已停止", output: "已完成的操作不会撤销。")
             } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                await MainActor.run {
-                    isRunningTest = false
-                    testResult = ScriptTestRunResult(
-                        succeeded: false,
-                        summary: "执行失败",
-                        output: message
-                    )
-                }
+                testResult = ScriptTestRunResult(succeeded: false, summary: "执行失败", output: error.localizedDescription)
             }
+        }
+        if runningTestID == nil {
+            testResult = ScriptTestRunResult(succeeded: false, summary: "请稍后再试", output: ScriptExecutionPool.busyMessage)
         }
     }
 }

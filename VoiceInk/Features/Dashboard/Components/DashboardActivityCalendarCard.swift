@@ -12,8 +12,7 @@ struct DashboardActivityCalendarCard: View {
 
     let points: [DashboardProductivityPoint]
     let selectedPoints: [DashboardProductivityPoint]
-    let peakHoursSummary: DashboardPeakHoursSummary
-    let isPeakHoursLocked: Bool
+    let period: DashboardInsightPeriod
 
     private var bestDayWords: Int {
         selectedPoints.lazy.map(\.words).max() ?? 0
@@ -26,9 +25,8 @@ struct DashboardActivityCalendarCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(alignment: .center, spacing: 10) {
-                Text("Consistency, at a glance")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.Text.primary)
+                WorkspaceSectionTitle(title: "近期活跃日历", symbol: "calendar",
+                                      detail: "颜色越深，当天的转写量越多")
 
                 Spacer()
 
@@ -64,9 +62,15 @@ struct DashboardActivityCalendarCard: View {
             Divider()
 
             HStack(alignment: .top, spacing: 30) {
-                metric(label: "Active days", value: Formatters.formattedCompactNumber(activeDayCount))
-                metric(label: "Best day", value: activeDayCount > 0 ? "\(Formatters.formattedCompactNumber(bestDayWords)) words" : "--")
-                metric(label: "Best time", value: peakWindowText)
+                Text(period.pickerTitle)
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(WorkspaceSurface.iris)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(WorkspaceSurface.iris.opacity(0.10), in: Capsule())
+                metric(label: "活跃天数", value: "\(Formatters.formattedNumber(activeDayCount)) 天")
+                metric(label: "单日最高", value: activityAmount(bestDayWords))
+                let words = selectedPoints.reduce(0) { $0 + $1.words }
+                metric(label: "活跃日均", value: activityAmount(words / max(activeDayCount, 1)))
             }
         }
         .dashboardInsightCardStyle(alignment: .topLeading)
@@ -110,9 +114,9 @@ struct DashboardActivityCalendarCard: View {
         .frame(height: CGFloat(Self.daysPerWeek) * Self.cellSize + CGFloat(Self.daysPerWeek - 1) * Self.cellSpacing + 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(points.contains { $0.words > 0 }
-            ? Text("Recent daily dictation activity")
-            : Text("No activity recorded"))
-        .help("Recent activity from your full history. Empty cells indicate days without recorded activity.")
+            ? Text("最近的每日转写量")
+            : Text("没有转写记录"))
+        .help("日历始终显示最近几周的活动，下方按所选时段汇总。")
     }
 
     private var calendarRows: [GridItem] {
@@ -216,12 +220,12 @@ struct DashboardActivityCalendarCard: View {
     private func activityColor(words: Int, maximumWords: Int) -> Color {
         guard words > 0 else { return AppTheme.Insights.grid }
         let ratio = min(CGFloat(words) / CGFloat(maximumWords), 1)
-        return AppTheme.Insights.activity.opacity(0.25 + (ratio * 0.60))
+        return WorkspaceSurface.iris.opacity(0.25 + (ratio * 0.60))
     }
 
     private func legendSwatch(opacity: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .fill(AppTheme.Insights.activity.opacity(opacity))
+            .fill(WorkspaceSurface.iris.opacity(opacity))
             .frame(width: 14, height: 14)
     }
 
@@ -241,22 +245,8 @@ struct DashboardActivityCalendarCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var peakWindowText: String {
-        guard !isPeakHoursLocked else {
-            return String(localized: "Locked")
-        }
-        guard peakHoursSummary.hasData else {
-            return String(localized: "Not enough data")
-        }
-
-        return "\(formattedHour(peakHoursSummary.startHour))–\(formattedHour(peakHoursSummary.endHour))"
-    }
-
-    private func formattedHour(_ hour: Int) -> String {
-        let calendar = DashboardPeriodWindows.dashboardCalendar()
-        let normalized = ((hour % 24) + 24) % 24
-        let date = calendar.date(bySettingHour: normalized, minute: 0, second: 0, of: Date()) ?? Date()
-        return Formatters.localizedHourFormatter(calendar: calendar).string(from: date)
+    private func activityAmount(_ words: Int) -> String {
+        activeDayCount == 0 ? "—" : "\(Formatters.formattedCompactNumber(words)) 字词"
     }
 }
 

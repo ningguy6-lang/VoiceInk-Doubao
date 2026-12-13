@@ -43,8 +43,10 @@ An explicit `make local-build LOCAL_CODESIGN_IDENTITY=-` is available for testin
 
 ### Local Build Notes
 
-- **No iCloud / auto-updates / remote announcements / license checks**: All credentials and data remain strictly local.
-- **Credential storage (`LOCAL_BUILD`)**: To prevent repeated macOS Login Keychain password prompts under ad-hoc signing, `LOCAL_BUILD` stores API keys in an owner-only (`0600`) local file at `~/Library/Application Support/com.prakashjoshipax.VoiceInk/local-credentials.json` (directory `0700`). Non-`LOCAL_BUILD` signed builds use the local Data Protection Keychain.
+- Local builds disable iCloud synchronization, automatic updates, remote announcements and license checks. Remote model use, 1Password and WebDAV follow the user's configuration.
+- **Credential storage (`LOCAL_BUILD`)** uses an owner-only file at `~/Library/Application Support/com.prakashjoshipax.VoiceInk/local-credentials.json` with mode `0600` inside a `0700` directory. To opt in to AES-256-GCM protection, install the official [1Password CLI with desktop integration](https://www.1password.dev/cli/app-integration/), enable protection in settings, and restart the signed app. A first launch with `--enable-1password` also requests setup. Keep the generated “VoiceInk 主密钥” item. Older versions cannot read the sealed file. Other signed builds use the local Data Protection Keychain.
+- **Release verification** checks Hardened Runtime and rejects debugging entitlements on the main app and XPC services. Local self-signed certificates have no Apple Team ID. The app retains the library validation exception for bundled frameworks and verifies the signature and identifier of each before unlocking credentials. Run the signed executable with `--verify-local-integrity` to perform the startup checks without opening user data.
+- **Backups** use macOS `ditto` for ZIP creation. ZIPFoundation validates entries during restore. Only encrypted `.vibak` exports include provider keys. The independent 1Password backup item is configured from the WebDAV panel.
 - macOS may request Accessibility again when moving from an ad-hoc build or a release signed with another certificate. Enable the installed VoiceInk in **System Settings → Privacy & Security → Accessibility** if prompted.
 
 ## Other Commands

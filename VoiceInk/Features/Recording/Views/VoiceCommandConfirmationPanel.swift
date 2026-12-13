@@ -13,7 +13,9 @@ final class VoiceCommandConfirmationViewModel: ObservableObject {
     @Published var command: String = ""
     @Published var aiReportedRisk: VoiceCommandRiskLevel = .low
     @Published var aiReason: String = ""
-    @Published var isRunning: Bool = false
+    @Published private(set) var session: ScriptDeliverySession?
+    @Published private(set) var runningID: UUID?
+    var isRunning: Bool { runningID != nil }
     @Published var executionResult: VoiceCommandExecutionResult?
     @Published var copiedCommandFeedback: Bool = false
     @Published var copiedOutputFeedback: Bool = false
@@ -28,7 +30,7 @@ final class VoiceCommandConfirmationViewModel: ObservableObject {
     }
 
     var canRun: Bool {
-        !isRunning && !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        session?.isCurrent == true && !isRunning && !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var combinedOutputText: String {
@@ -41,17 +43,33 @@ final class VoiceCommandConfirmationViewModel: ObservableObject {
         return out.isEmpty ? err : out
     }
 
-    func load(proposal: VoiceCommandProposal) {
+    func clear() {
+        if let runningID { ScriptExecutionPool.shared.cancel(runningID) }
+        runningID = nil
+        session = nil
+        spokenTranscript = ""
+        command = ""
+        summary = ""
+        aiReason = ""
+        executionResult = nil
+    }
+
+    func load(proposal: VoiceCommandProposal, session: ScriptDeliverySession) {
+        clear()
+        self.session = session
         spokenTranscript = proposal.spokenTranscript
         summary = proposal.summary
         shell = proposal.shell
         command = proposal.command
         aiReportedRisk = proposal.aiReportedRisk
         aiReason = proposal.aiReason
-        isRunning = false
         executionResult = nil
         copiedCommandFeedback = false
         copiedOutputFeedback = false
+    }
+
+    func revokeApproval() {
+        session = nil
     }
 
     func executeCommand() {
@@ -60,28 +78,31 @@ final class VoiceCommandConfirmationViewModel: ObservableObject {
         let selectedShell = shell
         let transcript = spokenTranscript
 
-        isRunning = true
         executionResult = nil
-
-        Task {
-            let result = await VoiceCommandExecutor.run(
-                command: commandToRun,
-                shell: selectedShell,
-                transcript: transcript,
-                timeout: 30
-            )
-            await MainActor.run {
-                self.isRunning = false
-                self.executionResult = result
+        runningID = ScriptExecutionPool.shared.start(onFinish: { [weak self] id in
+            if self?.runningID == id { self?.runningID = nil }
+        }) { [weak self] id in
+            guard let self, self.runningID == id else { return }
+            guard self.session?.canRunVoiceCommand == true else {
+                self.revokeApproval()
+                NotificationManager.shared.showNotification(title: "录音或模式已变更，请重新录音。", type: .warning)
+                return
             }
+            let result = await VoiceCommandExecutor.run(
+                command: commandToRun, shell: selectedShell, transcript: transcript
+            )
+            guard self.runningID == id else { return }
+            self.executionResult = result
+        }
+        if runningID == nil {
+            NotificationManager.shared.showNotification(title: ScriptExecutionPool.busyMessage, type: .warning)
         }
     }
 
     func copyCommand() {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(trimmed, forType: .string)
+        guard ClipboardManager.copyToClipboard(trimmed) else { return }
         copiedCommandFeedback = true
         Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -92,8 +113,7 @@ final class VoiceCommandConfirmationViewModel: ObservableObject {
     func copyOutput() {
         let text = combinedOutputText
         guard !text.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        guard ClipboardManager.copyToClipboard(text) else { return }
         copiedOutputFeedback = true
         Task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -103,22 +123,28 @@ final class VoiceCommandConfirmationViewModel: ObservableObject {
 }
 
 @MainActor
-final class VoiceCommandConfirmationController {
+final class VoiceCommandConfirmationController: NSObject, NSWindowDelegate {
     static let shared = VoiceCommandConfirmationController()
 
     private let viewModel = VoiceCommandConfirmationViewModel()
     private var panel: NSPanel?
     private var previousFrontmostApp: NSRunningApplication?
 
-    private init() {}
+    private override init() { super.init() }
 
-    func present(proposal: VoiceCommandProposal) {
+    func present(proposal: VoiceCommandProposal, session: ScriptDeliverySession) {
+        guard !viewModel.isRunning else {
+            NotificationManager.shared.showNotification(title: "请等待上一条指令完成。", type: .warning)
+            return
+        }
+        guard session.isCurrent else { return }
+        previousFrontmostApp = nil
         let currentFrontmost = NSWorkspace.shared.frontmostApplication
         if currentFrontmost?.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousFrontmostApp = currentFrontmost
         }
 
-        viewModel.load(proposal: proposal)
+        viewModel.load(proposal: proposal, session: session)
 
         let window = ensurePanel()
         positionOnActiveScreen(window)
@@ -126,22 +152,51 @@ final class VoiceCommandConfirmationController {
         window.makeKeyAndOrderFront(nil)
     }
 
+    func discardPendingReview() {
+        guard viewModel.session != nil else { return }
+        if viewModel.isRunning || viewModel.executionResult != nil {
+            viewModel.revokeApproval()
+            previousFrontmostApp = nil
+        } else {
+            dismiss()
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        dismiss()
+    }
+
     func dismiss() {
         panel?.orderOut(nil)
+        viewModel.clear()
+        previousFrontmostApp = nil
     }
 
     func pasteOutputToPreviousApp() {
         let text = viewModel.combinedOutputText
         guard !text.isEmpty else { return }
         let targetApp = previousFrontmostApp
+        let original = viewModel.session
         dismiss()
 
         Task { @MainActor in
-            if let targetApp, !targetApp.isTerminated {
-                targetApp.activate(options: [])
-                try? await Task.sleep(nanoseconds: 140_000_000)
+            @MainActor func offerCopy() {
+                NotificationManager.shared.showNotification(
+                    title: "未能安全键入全部内容，请检查原输入位置。", type: .warning, duration: 10,
+                    actionButton: ("复制", { _ = ClipboardManager.copyToClipboard(text) })
+                )
             }
-            _ = CursorPaster.startPasteAtCursor(text)
+            guard text.utf16.count <= 4096, let original, original.isCurrent,
+                  let target = await original.target?.value, let targetApp,
+                  target.pid == targetApp.processIdentifier, !targetApp.isTerminated,
+                  targetApp.activate(options: []) else { return offerCopy() }
+            try? await Task.sleep(for: .milliseconds(140))
+            guard original.isCurrent, await target.stillFocused() else { return offerCopy() }
+            let outcome = await CursorPaster.startPasteAtCursor(text, targetCheck: {
+                guard await target.stillFocused() else { return false }
+                return original.isCurrent
+            }).value
+            if outcome.result != .commandPosted { offerCopy() }
         }
     }
 
@@ -158,6 +213,7 @@ final class VoiceCommandConfirmationController {
 
         let hostingController = NSHostingController(rootView: contentView)
         let newPanel = NSPanel(contentViewController: hostingController)
+        newPanel.delegate = self
         newPanel.title = "语音指令确认"
         newPanel.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
         newPanel.titleVisibility = .hidden
@@ -480,7 +536,7 @@ private struct VoiceCommandConfirmationView: View {
 
     private var footerButtons: some View {
         HStack(spacing: 10) {
-            AppActionButton("取消") {
+            AppActionButton(viewModel.isRunning ? "停止并关闭" : "取消") {
                 onDismiss()
             }
             .keyboardShortcut(.escape, modifiers: [])

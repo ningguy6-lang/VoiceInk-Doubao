@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 struct AudioSetupView: View {
+    @EnvironmentObject private var navigation: MainWindowNavigation
     @ObservedObject private var audioDeviceManager = AudioDeviceManager.shared
     @ObservedObject private var mediaController = MediaController.shared
     @ObservedObject private var playbackController = PlaybackController.shared
@@ -20,58 +21,66 @@ struct AudioSetupView: View {
                 EmptyView()
             }
 
-            Form {
-                Section {
-                    inputSettingsRows
-                } header: {
-                    Text("音频输入")
-                }
-
-                if usesPriorityOrder {
+            ScrollViewReader { reader in
+                Form {
                     Section {
-                        priorityOrderRows
+                        inputSettingsRows.id(AudioAnchor.input)
                     } header: {
-                        Text("麦克风优先级")
+                        Text("音频输入")
                     }
-                }
 
-                Section {
-                    Picker("蓝牙麦克风预热", selection: bluetoothPrewarmSelection) {
-                        ForEach(BluetoothMicrophonePrewarmMode.allCases) { mode in
-                            Text(mode.displayTitle).tag(mode)
+                    if usesPriorityOrder {
+                        Section {
+                            priorityOrderRows
+                        } header: {
+                            Text("麦克风优先级")
                         }
                     }
-                    .pickerStyle(.menu)
-                } header: {
-                    Text("蓝牙麦克风优化")
-                } footer: {
-                    Text(bluetoothPrewarmMode.summaryDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
 
-                Section {
-                    CustomSoundSettingsView()
-                } header: {
-                    Text("录音提示音")
-                }
-
-                Section {
-                    Toggle("录音时静音系统音频", isOn: $mediaController.isSystemMuteEnabled)
-
-                    Toggle("录音时暂停正在播放的媒体", isOn: $playbackController.isPauseMediaEnabled)
-
-                    LabeledContent("恢复播放延迟") {
-                        resumeDelayMenu
-                            .disabled(!canEditResumeDelay)
+                    Section {
+                        Picker("蓝牙麦克风预热", selection: bluetoothPrewarmSelection) {
+                            ForEach(BluetoothMicrophonePrewarmMode.allCases) { mode in
+                                Text(mode.displayTitle).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .id(AudioAnchor.bluetooth)
+                    } header: {
+                        Text("蓝牙麦克风优化")
+                    } footer: {
+                        Text(bluetoothPrewarmMode.summaryDescription)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .foregroundStyle(canEditResumeDelay ? .primary : .secondary)
-                } header: {
-                    Text("录音期间行为")
+
+                    Section {
+                        CustomSoundSettingsView().id(AudioAnchor.sounds)
+                    } header: {
+                        Text("录音提示音")
+                    }
+
+                    Section {
+                        Toggle("录音时静音系统音频", isOn: $mediaController.isSystemMuteEnabled).id(AudioAnchor.media)
+
+                        Toggle("录音时暂停正在播放的媒体", isOn: $playbackController.isPauseMediaEnabled)
+
+                        LabeledContent("恢复播放延迟") {
+                            resumeDelayMenu
+                                .disabled(!canEditResumeDelay)
+                        }
+                        .foregroundStyle(canEditResumeDelay ? .primary : .secondary)
+                    } header: {
+                        Text("录音期间行为")
+                    }
+                }
+                .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
+                .onChange(of: navigation.searchDestination, initial: true) { _, target in
+                    guard case .audio(let anchor) = target else { return }
+                    navigation.searchDestination = nil
+                    DispatchQueue.main.async { reader.scrollTo(anchor, anchor: .center) }
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
         }
         .onAppear {
             if !usesPriorityOrder {

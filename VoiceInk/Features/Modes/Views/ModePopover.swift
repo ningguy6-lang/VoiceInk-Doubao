@@ -3,9 +3,11 @@ import SwiftUI
 struct ModePopover: View {
     @ObservedObject var modeManager = ModeManager.shared
     let selectedModeId: UUID?
-    let onSelect: ((ModeConfig) -> Void)?
+    let forRecording: Bool
+    let onSelect: (ModeConfig) -> Void
 
-    init(selectedModeId: UUID? = nil, onSelect: ((ModeConfig) -> Void)? = nil) {
+    init(selectedModeId: UUID? = nil, forRecording: Bool = false, onSelect: @escaping (ModeConfig) -> Void) {
+        self.forRecording = forRecording
         self.selectedModeId = selectedModeId
         self.onSelect = onSelect
     }
@@ -17,7 +19,7 @@ struct ModePopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("切换工作流模式")
+                Text(forRecording ? "仅切换本次录音" : "选择模式")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(AppTheme.Text.primary)
                 Spacer()
@@ -27,6 +29,13 @@ struct ModePopover: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 8)
+
+            if forRecording {
+                Text("更改后处理和输出，保留当前识别模型。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+            }
 
             Divider()
                 .background(AppTheme.Border.subtle)
@@ -47,18 +56,14 @@ struct ModePopover: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 16)
                     } else {
-                        ForEach(enabledConfigs) { config in
+                        ForEach(Array(enabledConfigs.enumerated()), id: \.element.id) { index, config in
                             ModeRow(
                                 config: config,
-                                shortcutText: ShortcutStore.shortcut(for: .mode(config.id))?.displayString,
+                                shortcutText: forRecording
+                                    ? ShortcutAction.recordingModeShortcut(at: index)?.displayString
+                                    : ShortcutStore.shortcut(for: .mode(config.id))?.displayString,
                                 isSelected: effectiveSelectedModeId == config.id,
-                                action: {
-                                    if let onSelect {
-                                        onSelect(config)
-                                    } else {
-                                        modeManager.setActiveConfiguration(config)
-                                    }
-                                }
+                                action: { onSelect(config) }
                             )
                         }
                     }

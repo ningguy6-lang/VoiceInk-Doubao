@@ -136,6 +136,9 @@ struct TranscriptionInfoPanel: View {
                     }
 
                     aiRequestTokenEstimate
+                    Text("此处按已保存的内容估算。新录音临时附加的选中文本和个人词表不会写入请求详情，实际用量以服务商为准。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .hoverCopyButton(

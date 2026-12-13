@@ -211,7 +211,7 @@ class TranscriptionModelManager: ObservableObject {
             try await OpenRouterTranscriptionCatalog.refresh()
             refreshAllAvailableModels()
         } catch {
-            logger.error("Failed to refresh OpenRouter transcription models: \(error.localizedDescription, privacy: .public)")
+            logger.error("Failed to refresh OpenRouter transcription models: \(error.localizedDescription, privacy: .private)")
         }
     }
 

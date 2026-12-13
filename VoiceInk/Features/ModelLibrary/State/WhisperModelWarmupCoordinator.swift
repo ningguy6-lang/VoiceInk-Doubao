@@ -27,7 +27,7 @@ final class WhisperModelWarmupCoordinator: ObservableObject {
                 try await runWarmup(for: model, whisperModelManager: whisperModelManager)
             } catch {
                 whisperModelManager.logger.error(
-                    "❌ Warmup failed for \(model.name, privacy: .public): \(error, privacy: .public)")
+                    "❌ Warmup failed for \(model.name, privacy: .public): \(error, privacy: .private)")
             }
 
             _ = warmingModels.remove(model.name)

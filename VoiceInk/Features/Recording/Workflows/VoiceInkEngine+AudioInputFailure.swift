@@ -51,7 +51,7 @@ struct AudioInputFailurePresentation {
         do {
             try process.run()
         } catch {
-            logger.error("Could not launch osascript to restart coreaudiod: \(error, privacy: .public)")
+            logger.error("Could not launch osascript to restart coreaudiod: \(error, privacy: .private)")
         }
     }
 }

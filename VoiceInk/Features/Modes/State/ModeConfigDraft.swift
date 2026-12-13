@@ -5,6 +5,8 @@ struct ModeConfigDraft: Equatable {
         lhs.id == rhs.id
             && lhs.name == rhs.name
             && lhs.icon == rhs.icon
+            && lhs.customName == rhs.customName
+            && lhs.customIcon == rhs.customIcon
             && lhs.appConfigs == rhs.appConfigs
             && lhs.websiteConfigs == rhs.websiteConfigs
             && lhs.triggerGroups == rhs.triggerGroups
@@ -16,9 +18,7 @@ struct ModeConfigDraft: Equatable {
             && lhs.selectedLanguage == rhs.selectedLanguage
             && lhs.zoomTextPolishingEnabled == rhs.zoomTextPolishingEnabled
             && lhs.isTextFormattingEnabled == rhs.isTextFormattingEnabled
-            && lhs.useClipboardContext == rhs.useClipboardContext
             && lhs.useSelectedTextContext == rhs.useSelectedTextContext
-            && lhs.useScreenCapture == rhs.useScreenCapture
             && lhs.selectedAIProvider == rhs.selectedAIProvider
             && lhs.selectedAIModel == rhs.selectedAIModel
             && lhs.targetTranslationLanguage == rhs.targetTranslationLanguage
@@ -30,11 +30,16 @@ struct ModeConfigDraft: Equatable {
             && lhs.customScriptArguments == rhs.customScriptArguments
             && lhs.appleShortcutName == rhs.appleShortcutName
             && lhs.appleShortcutOutputHandling == rhs.appleShortcutOutputHandling
+            && lhs.commandTimeLimits == rhs.commandTimeLimits
+            && lhs.scriptParameterSchema == rhs.scriptParameterSchema
+            && lhs.actionLibrary == rhs.actionLibrary
             && lhs.isDefault == rhs.isDefault
     }
     var id: UUID
-    var name: String
-    var icon: ModeIcon
+    var customName: String?
+    var customIcon: ModeIcon?
+    private var otherNames: Set<String> = []
+    private var originalIdentity: ModeWorkflowIdentity?
     var appConfigs: [AppConfig]
     var websiteConfigs: [URLConfig]
     var triggerGroups: [ModeTriggerGroup]
@@ -46,9 +51,7 @@ struct ModeConfigDraft: Equatable {
     var selectedLanguage: String?
     var zoomTextPolishingEnabled: Bool
     var isTextFormattingEnabled: Bool
-    var useClipboardContext: Bool
     var useSelectedTextContext: Bool
-    var useScreenCapture: Bool
     var selectedAIProvider: String?
     var selectedAIModel: String?
     var targetTranslationLanguage: String?
@@ -60,10 +63,44 @@ struct ModeConfigDraft: Equatable {
     var customScriptArguments: String
     var appleShortcutName: String
     var appleShortcutOutputHandling: AppleShortcutOutputHandling
+    var commandTimeLimits = CommandTimeLimits()
+    var scriptParameterSchema: ScriptParameterSchema?
+    var actionLibrary: VoiceActionLibrary?
     var isDefault: Bool
     var isTranscriptionFormattingExpanded: Bool
 
     private var sourceConfig: ModeConfig?
+
+    var usesActionLibrary: Bool { outputMode == .customCommand && actionLibrary?.isSelected == true }
+    var usesScriptParameters: Bool { outputMode == .customCommand && !usesActionLibrary && scriptParameterSchema != nil }
+    var isReminder: Bool { customCommandSourceKind == .inlineScript && customCommand == ScriptReminder.source }
+
+    var workflowIdentity: ModeWorkflowIdentity {
+        ModeWorkflowIdentity(kind: workflowKind, target: targetTranslationLanguage,
+                             source: customCommandSourceKind, prompt: selectedPromptId, reminder: isReminder,
+                             smartActions: usesActionLibrary)
+    }
+
+    var automaticName: String {
+        let identity = workflowIdentity
+        // Keep a starter's original name or generated number on unrelated edits
+        // and when returning from a temporarily selected output.
+        if originalIdentity == identity, let sourceConfig, sourceConfig.usesAutomaticName {
+            return sourceConfig.name
+        }
+        return Self.uniqueModeName(base: identity.title, existing: otherNames)
+    }
+
+    var name: String { customName ?? automaticName }
+
+    var icon: ModeIcon {
+        if let customIcon { return customIcon }
+        let identity = workflowIdentity
+        if originalIdentity == identity, let sourceConfig, sourceConfig.usesAutomaticIcon {
+            return sourceConfig.icon
+        }
+        return identity.icon
+    }
 
     var workflowKind: ModeWorkflowKind {
         switch outputMode {
@@ -91,8 +128,6 @@ struct ModeConfigDraft: Equatable {
             let inheritedConfig = modeManager.currentEffectiveConfiguration
 
             id = UUID()
-            name = ""
-            icon = .defaultIcon
             appConfigs = []
             websiteConfigs = []
             triggerGroups = []
@@ -104,9 +139,7 @@ struct ModeConfigDraft: Equatable {
             selectedLanguage = inheritedConfig?.selectedLanguage
             zoomTextPolishingEnabled = false
             isTextFormattingEnabled = true
-            useClipboardContext = false
             useSelectedTextContext = false
-            useScreenCapture = false
             selectedAIProvider = inheritedConfig?.selectedAIProvider
             selectedAIModel = inheritedConfig?.selectedAIModel
             targetTranslationLanguage = nil
@@ -126,8 +159,6 @@ struct ModeConfigDraft: Equatable {
             let inheritedConfig = modeManager.currentEffectiveConfiguration
 
             id = UUID()
-            name = Self.uniqueModeName(base: blueprint.defaultName, existing: modeManager.configurations.map(\.name))
-            icon = blueprint.icon
             appConfigs = []
             websiteConfigs = []
             triggerGroups = []
@@ -139,9 +170,7 @@ struct ModeConfigDraft: Equatable {
             selectedLanguage = inheritedConfig?.selectedLanguage ?? "auto"
             zoomTextPolishingEnabled = false
             isTextFormattingEnabled = blueprint == .aiPolish
-            useClipboardContext = false
-            useSelectedTextContext = blueprint == .aiPolish || blueprint == .voiceCommand
-            useScreenCapture = false
+            useSelectedTextContext = false
             selectedAIProvider = inheritedConfig?.selectedAIProvider
             selectedAIModel = inheritedConfig?.selectedAIModel
             targetTranslationLanguage = blueprint.targetTranslationLanguage
@@ -149,6 +178,8 @@ struct ModeConfigDraft: Equatable {
             autoSendKey = .none
             customCommandSourceKind = blueprint.defaultCustomCommandSourceKind
             customCommand = blueprint.defaultCustomCommand
+            scriptParameterSchema = blueprint == .reminder ? .reminder : nil
+            actionLibrary = blueprint == .smartActions ? VoiceActionLibrary() : nil
             customScriptFilePath = ""
             customScriptArguments = ""
             appleShortcutName = ""
@@ -160,8 +191,8 @@ struct ModeConfigDraft: Equatable {
         case .edit(let config):
             let latestConfig = modeManager.getConfiguration(with: config.id) ?? config
             id = latestConfig.id
-            name = latestConfig.name
-            icon = latestConfig.icon
+            customName = latestConfig.usesAutomaticName ? nil : latestConfig.name
+            customIcon = latestConfig.usesAutomaticIcon ? nil : latestConfig.icon
             appConfigs = latestConfig.appConfigs ?? []
             websiteConfigs = latestConfig.urlConfigs ?? []
             triggerGroups = latestConfig.triggerGroups ?? []
@@ -173,9 +204,7 @@ struct ModeConfigDraft: Equatable {
             selectedLanguage = latestConfig.selectedLanguage
             zoomTextPolishingEnabled = latestConfig.zoomTextPolishingEnabled
             isTextFormattingEnabled = latestConfig.isTextFormattingEnabled
-            useClipboardContext = latestConfig.useClipboardContext
             useSelectedTextContext = latestConfig.useSelectedTextContext
-            useScreenCapture = latestConfig.useScreenCapture
             selectedAIProvider = latestConfig.selectedAIProvider
             selectedAIModel = latestConfig.selectedAIModel
             targetTranslationLanguage = latestConfig.targetTranslationLanguage
@@ -187,17 +216,21 @@ struct ModeConfigDraft: Equatable {
             customScriptArguments = latestConfig.customCommand?.scriptArguments ?? ""
             appleShortcutName = latestConfig.customCommand?.appleShortcutName ?? ""
             appleShortcutOutputHandling = latestConfig.customCommand?.appleShortcutOutputHandling ?? .ignore
+            commandTimeLimits = latestConfig.customCommand?.timeLimits ?? .init()
+            scriptParameterSchema = latestConfig.customCommand?.parameterSchema
+            actionLibrary = latestConfig.actionLibrary
             isDefault = latestConfig.isDefault
             isTranscriptionFormattingExpanded = false
             sourceConfig = latestConfig
+            originalIdentity = workflowIdentity
         }
+        otherNames = Set(modeManager.configurations.filter { $0.id != id }.map(\.name))
     }
 
-    private static func uniqueModeName(base: String, existing: [String]) -> String {
-        let nameSet = Set(existing)
-        guard nameSet.contains(base) else { return base }
+    static func uniqueModeName(base: String, existing: Set<String>) -> String {
+        guard existing.contains(base) else { return base }
         var index = 2
-        while nameSet.contains("\(base) \(index)") {
+        while existing.contains("\(base) \(index)") {
             index += 1
         }
         return "\(base) \(index)"
@@ -210,7 +243,7 @@ struct ModeConfigDraft: Equatable {
     mutating func applyAddModeDefaults(snapshot: ModeFormWarmupSnapshot) {
         let connectedProviders = snapshot.connectedAIProviders
         let preferredProviders =
-            workflowKind.requiresGeneralLLM
+            (workflowKind.requiresGeneralLLM || usesScriptParameters || usesActionLibrary)
             ? connectedProviders.filter { $0 != .voiceInkRefine }
             : connectedProviders
         let candidatePool = preferredProviders.isEmpty ? connectedProviders : preferredProviders
@@ -276,6 +309,7 @@ struct ModeConfigDraft: Equatable {
     }
 
     mutating func applyOutputInvariants() {
+        if usesScriptParameters || usesActionLibrary { isAIEnhancementEnabled = true }
         if outputMode != .paste {
             autoSendKey = .none
         }
@@ -289,6 +323,13 @@ struct ModeConfigDraft: Equatable {
         }
     }
 
+    func applyIdentity(to config: inout ModeConfig) {
+        config.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        config.icon = icon
+        config.followsWorkflowName = customName == nil
+        config.followsWorkflowIcon = customIcon == nil
+    }
+
     func makeConfig(mode: ConfigurationMode) -> ModeConfig {
         let savedAutoSendKey: FinishAndSendKey = outputMode == .paste ? autoSendKey : .none
         let savedIsDefault = (outputMode == .respond || outputMode == .voiceCommand) ? false : isDefault
@@ -300,7 +341,7 @@ struct ModeConfigDraft: Equatable {
 
         switch mode {
         case .add, .addFromBlueprint:
-            return ModeConfig(
+            var config = ModeConfig(
                 id: id,
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 icon: icon,
@@ -314,9 +355,7 @@ struct ModeConfigDraft: Equatable {
                 isRealtimeTranscriptionEnabled: isRealtimeTranscriptionEnabled,
                 selectedLanguage: selectedLanguage,
                 zoomTextPolishingEnabled: zoomTextPolishingEnabled,
-                useClipboardContext: useClipboardContext,
                 useSelectedTextContext: useSelectedTextContext,
-                useScreenCapture: useScreenCapture,
                 isTextFormattingEnabled: isTextFormattingEnabled,
                 selectedAIProvider: selectedAIProvider,
                 selectedAIModel: selectedAIModel,
@@ -326,11 +365,14 @@ struct ModeConfigDraft: Equatable {
                 customCommand: savedCustomCommand,
                 isDefault: savedIsDefault
             )
+            applyIdentity(to: &config)
+            config.actionLibrary = actionLibrary
+            return config
 
         case .edit(let config):
             var updatedConfig = sourceConfig ?? config
-            updatedConfig.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            updatedConfig.icon = icon
+            applyIdentity(to: &updatedConfig)
+            updatedConfig.actionLibrary = actionLibrary
             updatedConfig.appConfigs = appConfigs.isEmpty ? nil : appConfigs
             updatedConfig.urlConfigs = websiteConfigs.isEmpty ? nil : websiteConfigs
             updatedConfig.triggerGroups = triggerGroups.isEmpty ? nil : triggerGroups
@@ -342,9 +384,7 @@ struct ModeConfigDraft: Equatable {
             updatedConfig.selectedLanguage = selectedLanguage
             updatedConfig.zoomTextPolishingEnabled = zoomTextPolishingEnabled
             updatedConfig.isTextFormattingEnabled = isTextFormattingEnabled
-            updatedConfig.useClipboardContext = useClipboardContext
             updatedConfig.useSelectedTextContext = useSelectedTextContext
-            updatedConfig.useScreenCapture = useScreenCapture
             updatedConfig.selectedAIProvider = selectedAIProvider
             updatedConfig.selectedAIModel = selectedAIModel
             updatedConfig.targetTranslationLanguage = savedTargetLanguage?.isEmpty == true ? nil : savedTargetLanguage
@@ -356,7 +396,7 @@ struct ModeConfigDraft: Equatable {
         }
     }
 
-    private func makeCustomCommand() -> ModeCustomCommand? {
+    func makeCustomCommand() -> ModeCustomCommand? {
         let trimmedPath = customScriptFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedArgs = customScriptArguments.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedShortcut = appleShortcutName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -366,7 +406,9 @@ struct ModeConfigDraft: Equatable {
             scriptFilePath: trimmedPath.isEmpty ? nil : trimmedPath,
             scriptArguments: trimmedArgs.isEmpty ? nil : trimmedArgs,
             appleShortcutName: trimmedShortcut.isEmpty ? nil : trimmedShortcut,
-            appleShortcutOutputHandling: appleShortcutOutputHandling
+            appleShortcutOutputHandling: appleShortcutOutputHandling,
+            parameterSchema: scriptParameterSchema,
+            timeLimits: commandTimeLimits
         )
         return command.isConfigured ? command : nil
     }

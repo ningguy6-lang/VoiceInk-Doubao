@@ -249,7 +249,7 @@ class FluidAudioTranscriptionService: TranscriptionService {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            logger.notice("VAD failed; using full audio: \(error, privacy: .public)")
+            logger.notice("VAD failed; using full audio: \(error, privacy: .private)")
             return nil
         }
     }
@@ -276,7 +276,7 @@ class FluidAudioTranscriptionService: TranscriptionService {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            logger.notice("VAD failed; using full audio: \(error, privacy: .public)")
+            logger.notice("VAD failed; using full audio: \(error, privacy: .private)")
             return nil
         }
     }

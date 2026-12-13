@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import OSLog
 
@@ -19,7 +20,7 @@ final class LogExporter {
         let logs = try await fetchLogs()
         let fileURL = try saveLogsToFile(logs)
 
-        logger.notice("🎙️ Log export completed: \(fileURL.path, privacy: .public)")
+        logger.notice("🎙️ Log export completed")
         return fileURL
     }
 
@@ -30,7 +31,7 @@ final class LogExporter {
             (systemInfo: SystemInfoService.shared.getSystemInfoString(), shortcutHealth: ShortcutDiagnostics.healthReport())
         }
 
-        let store = try OSLogStore(scope: .system)
+        let store = try OSLogStore(scope: .currentProcessIdentifier)
         let predicate = NSPredicate(format: "subsystem == %@", subsystem)
 
         var logLines: [String] = []
@@ -40,7 +41,7 @@ final class LogExporter {
         logLines.append("=== VoiceInk Diagnostic Logs ===")
         logLines.append("Export Date: \(dateFormatter.string(from: exportDate))")
         logLines.append("Subsystem: \(subsystem)")
-        logLines.append("Log Window: Last 30 minutes")
+        logLines.append("Log Window: Current process, last 30 minutes")
         logLines.append("From: \(dateFormatter.string(from: startDate))")
         logLines.append("To: \(dateFormatter.string(from: exportDate))")
         logLines.append("================================")
@@ -55,6 +56,7 @@ final class LogExporter {
         let entries = try store.getEntries(at: position, matching: predicate)
         var logCount = 0
 
+        var budget = 2 * 1_048_576
         for entry in entries {
             guard let logEntry = entry as? OSLogEntryLog else { continue }
             guard logEntry.date >= startDate else { continue }
@@ -65,7 +67,13 @@ final class LogExporter {
             let category = logEntry.category
             let message = logEntry.composedMessage
 
-            logLines.append("[\(timestamp)] [\(level)] [\(category)] [pid=\(logEntry.processIdentifier)] \(message)")
+            let line = "[\(timestamp)] [\(level)] [\(category)] [pid=\(logEntry.processIdentifier)] \(message)"
+            budget -= line.utf8.count + 1
+            guard budget >= 0 else {
+                logLines.append("[Further entries omitted at the 2 MiB export limit]")
+                break
+            }
+            logLines.append(line)
             logCount += 1
         }
 
@@ -102,8 +110,21 @@ final class LogExporter {
 
         let fileURL = downloadsURL.appendingPathComponent(fileName)
         let content = logs.joined(separator: "\n")
-        try content.write(to: fileURL, atomically: true, encoding: .utf8)
-
+        try Self.writePrivate(Data(content.utf8), to: fileURL)
         return fileURL
+    }
+
+    static func writePrivate(_ bytes: Data, to fileURL: URL) throws {
+        let fd = open(fileURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try file.write(contentsOf: bytes)
+            try file.close()
+        } catch {
+            try? file.close()
+            try? FileManager.default.removeItem(at: fileURL)
+            throw error
+        }
     }
 }

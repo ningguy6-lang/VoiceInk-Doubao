@@ -196,10 +196,6 @@ class Recorder: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        if UserDefaults.standard.bool(forKey: "isPauseMediaEnabled") {
-            _ = PlaybackController.shared
-            didTouchPlaybackController = true
-        }
         lifecycleCancellable = LifecycleObserver.shared.publisher(
             for: [.audioDeviceChanged, .systemWillSleep, .systemDidWake]
         ).sink { [weak self] event in
@@ -375,14 +371,14 @@ class Recorder: NSObject, ObservableObject {
 
                     let isClosedLidInternalMic = deviceManager.isClamshellClosed
                         && deviceManager.isInternalMicrophone(deviceID)
-                    let isAudioSystemStopped = (initialError as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError
+                    let isAudioSystemStopped = CoreAudioRecorderError.isAudioSystemNotRunning(initialError)
 
                     var recovered = false
                     if !isClosedLidInternalMic && !isAudioSystemStopped {
                         // Bluetooth HFP microphones (e.g., earbuds waking from idle or renegotiating SCO sample rate)
                         // can transiently fail StartIO or stall before delivering audio; tear down and rebuild cleanly once.
                         logger.warning(
-                            "Primary audio start failed on deviceID=\(deviceID, privacy: .public), retrying once after fresh AUHAL setup: \(initialError, privacy: .public)"
+                            "Primary audio start failed on deviceID=\(deviceID, privacy: .public), retrying once after fresh AUHAL setup: \(initialError, privacy: .private)"
                         )
                         await withCheckedContinuation { continuation in
                             audioSetupQueue.async {
@@ -418,7 +414,7 @@ class Recorder: NSObject, ObservableObject {
                                 throw CancellationError()
                             } catch {
                                 logger.warning(
-                                    "Retry audio start failed on deviceID=\(deviceID, privacy: .public): \(error, privacy: .public)"
+                                    "Retry audio start failed on deviceID=\(deviceID, privacy: .public): \(error, privacy: .private)"
                                 )
                             }
                         }
@@ -487,12 +483,12 @@ class Recorder: NSObject, ObservableObject {
                 throw CancellationError()
             } catch {
                 logger.error(
-                    "Failed to start recording deviceID=\(deviceID, privacy: .public) file=\(url.lastPathComponent, privacy: .public) error=\(error, privacy: .public)"
+                    "Failed to start recording deviceID=\(deviceID, privacy: .public) file=\(url.lastPathComponent, privacy: .private) error=\(error, privacy: .private)"
                 )
                 if self.playbackSessionID == playbackSessionID {
                     await stopRecording()
                 }
-                if (error as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError {
+                if CoreAudioRecorderError.isAudioSystemNotRunning(error) {
                     throw RecorderError.audioSystemNotRunning
                 }
                 throw RecorderError.couldNotStartRecording
@@ -567,7 +563,8 @@ class Recorder: NSObject, ObservableObject {
         }
     }
 
-    func stopRecording(allowBluetoothStandby: Bool = false) async {
+    @discardableResult
+    func stopRecording(allowBluetoothStandby: Bool = false) async -> RecordingStopOutcome? {
         recordingDeviceNotificationTask?.cancel()
         recordingDeviceNotificationTask = nil
         bluetoothStandbyExpiryTask?.cancel()
@@ -593,13 +590,12 @@ class Recorder: NSObject, ObservableObject {
         // Capture current recorder to stop it on the serial hardware queue.
         let currentRecorder = self.recorder
 
-        let keptStandby: Bool = await withCheckedContinuation { continuation in
+        let outcome: RecordingStopOutcome? = await withCheckedContinuation { continuation in
             audioSetupQueue.async {
-                let remainedStandby = currentRecorder?.stopRecording(keepStandby: shouldKeepStandby) ?? false
-                continuation.resume(returning: remainedStandby)
+                continuation.resume(returning: currentRecorder?.stopAndSummarize(keepStandby: shouldKeepStandby))
             }
         }
-        guard self.playbackSessionID == nil else { return }
+        guard self.playbackSessionID == nil else { return outcome }
         onAudioChunk = nil
 
         resetAudioMeter()
@@ -621,13 +617,14 @@ class Recorder: NSObject, ObservableObject {
         }
         ScreenSleepPreventer.shared.stopPreventingSleep()
 
-        if keptStandby {
+        if outcome?.keptStandby == true {
             if prewarmMode == .keepWarmBriefly {
                 scheduleBluetoothStandbyExpiry()
             }
         } else if allowBluetoothStandby && usedBluetooth && prewarmMode == .alwaysWarm {
             scheduleDeferredPrepare(delayNanoseconds: 250_000_000, reason: "rearm-bluetooth-standby")
         }
+        return outcome
     }
 
     private func muteSystemAudio(sessionID: UUID) {
@@ -690,7 +687,7 @@ class Recorder: NSObject, ObservableObject {
                 }
             } catch {
                 logger.warning(
-                    "Recorder prepare failed reason=\(reason, privacy: .public) deviceID=\(deviceID, privacy: .public) error=\(error, privacy: .public)"
+                    "Recorder prepare failed reason=\(reason, privacy: .public) deviceID=\(deviceID, privacy: .public) error=\(error, privacy: .private)"
                 )
             }
         }

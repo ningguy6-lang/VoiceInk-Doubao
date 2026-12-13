@@ -20,8 +20,6 @@ struct StarterModeTemplate: Identifiable {
     let promptId: UUID?
     let outputMode: ModeOutputMode
     let usesAIEnhancement: Bool
-    let useSelectedTextContext: Bool
-    let useScreenCapture: Bool
     let isDefault: Bool
 
     var featureLabels: [String] {
@@ -61,8 +59,6 @@ enum StarterModeCatalog {
             promptId: nil,
             outputMode: .paste,
             usesAIEnhancement: false,
-            useSelectedTextContext: false,
-            useScreenCapture: false,
             isDefault: true
         ),
         StarterModeTemplate(
@@ -76,8 +72,6 @@ enum StarterModeCatalog {
             promptId: PromptTemplates.defaultPromptId,
             outputMode: .paste,
             usesAIEnhancement: true,
-            useSelectedTextContext: true,
-            useScreenCapture: true,
             isDefault: false
         ),
         StarterModeTemplate(
@@ -91,8 +85,6 @@ enum StarterModeCatalog {
             promptId: PromptTemplates.emailPromptId,
             outputMode: .paste,
             usesAIEnhancement: true,
-            useSelectedTextContext: true,
-            useScreenCapture: true,
             isDefault: false
         ),
         StarterModeTemplate(
@@ -106,8 +98,6 @@ enum StarterModeCatalog {
             promptId: PromptTemplates.rewritePromptId,
             outputMode: .paste,
             usesAIEnhancement: true,
-            useSelectedTextContext: true,
-            useScreenCapture: false,
             isDefault: false
         ),
         StarterModeTemplate(
@@ -121,8 +111,6 @@ enum StarterModeCatalog {
             promptId: PromptTemplates.assistantPromptId,
             outputMode: .respond,
             usesAIEnhancement: true,
-            useSelectedTextContext: false,
-            useScreenCapture: false,
             isDefault: false
         ),
     ]

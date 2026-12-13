@@ -59,10 +59,6 @@ struct ProviderDetailPanel: View {
         } header: {
             header
         }
-        .onAppear(perform: loadProvider)
-        .onChange(of: descriptor.id) { _, _ in
-            loadProvider()
-        }
     }
 
     private var header: some View {
@@ -80,6 +76,10 @@ struct ProviderDetailPanel: View {
                 .fontWeight(.semibold)
 
             Spacer()
+
+            if let provider = BillingProvider(rawValue: descriptor.providerKey) {
+                BillingButton(provider: provider)
+            }
 
             AppIconButton(
                 systemName: "xmark",
@@ -400,14 +400,6 @@ struct ProviderDetailPanel: View {
                 NotificationCenter.default.post(name: .aiProviderKeyChanged, object: nil)
             }
         )
-    }
-
-    private func loadProvider() {
-        isRefreshingOpenRouterModels = false
-        isRefreshingDeepSeekModels = false
-        if descriptor.aiProvider == .deepSeek, isConfigured, aiService.availableModels(for: .deepSeek).isEmpty {
-            refreshDeepSeekModels()
-        }
     }
 
     private func verificationModel(for provider: AIProvider) -> String {

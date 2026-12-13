@@ -4,14 +4,12 @@ struct OnboardingPermissionsScreen: View {
     let contentMaxWidth: CGFloat
     let isComplete: Bool
     let activePermission: OnboardingPermissionKind
-    let hasRequestedScreenRecording: Bool
     let stepNumber: (OnboardingPermissionKind) -> Int
     let status: (OnboardingPermissionKind) -> OnboardingPermissionStatus
     let isLocked: (OnboardingPermissionKind) -> Bool
     let actionTitle: (OnboardingPermissionKind) -> String
     let onSelect: (OnboardingPermissionKind) -> Void
     let onAction: (OnboardingPermissionKind) -> Void
-    let onQuit: () -> Void
     let onRecheck: () -> Void
     let onContinue: () -> Void
 
@@ -41,8 +39,8 @@ struct OnboardingPermissionsScreen: View {
                     status: status(permission),
                     isActive: !isComplete && activePermission == permission,
                     isLocked: isLocked(permission),
-                    showsRestartHint: permission == .screenRecording && hasRequestedScreenRecording
-                        && !status(.screenRecording).isGranted,
+                    guidance: permission == .accessibility ? ControlPermission.statusNote : nil,
+                    help: permission == .accessibility ? ControlPermission.setupHelp : nil,
                     actionTitle: actionTitle(permission),
                     onSelect: {
                         guard !isLocked(permission) else { return }
@@ -50,8 +48,7 @@ struct OnboardingPermissionsScreen: View {
                     },
                     onAction: {
                         onAction(permission)
-                    },
-                    onQuit: onQuit
+                    }
                 )
             }
         }

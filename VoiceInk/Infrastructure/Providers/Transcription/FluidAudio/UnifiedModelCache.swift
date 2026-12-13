@@ -82,7 +82,7 @@ final class UnifiedModelCache<Manager: UnifiedModel> {
         } catch {
             modelTask = nil
             await usedManager.cleanup()
-            logger.error("Unified reset failed: \(error, privacy: .public)")
+            logger.error("Unified reset failed: \(error, privacy: .private)")
             throw error
         }
     }

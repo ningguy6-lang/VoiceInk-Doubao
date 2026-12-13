@@ -204,7 +204,7 @@ final class CustomAIProviderManager: ObservableObject {
         do {
             providers = try JSONDecoder().decode([CustomAIProviderConfig].self, from: data)
         } catch {
-            logger.error("Failed to decode custom AI providers: \(error, privacy: .public)")
+            logger.error("Failed to decode custom AI providers: \(error, privacy: .private)")
             providers = []
         }
     }
@@ -215,7 +215,7 @@ final class CustomAIProviderManager: ObservableObject {
             defaults.set(data, forKey: providersKey)
             NotificationCenter.default.post(name: .AppSettingsDidChange, object: nil)
         } catch {
-            logger.error("Failed to encode custom AI providers: \(error, privacy: .public)")
+            logger.error("Failed to encode custom AI providers: \(error, privacy: .private)")
         }
     }
 

@@ -11,6 +11,7 @@ struct ShortcutRecorder: View {
     let onShortcutChanged: () -> Void
 
     @StateObject private var recorder = ShortcutRecorderModel()
+    @Environment(\.isEnabled) private var isEnabled
     @State private var recorderID = UUID()
     @State private var shortcut: Shortcut?
     @State private var isCleared: Bool
@@ -43,7 +44,6 @@ struct ShortcutRecorder: View {
                         name: Self.shortcutRecordingDidStart,
                         object: recorderID
                     )
-                    clearShortcutBeforeRecording()
                     recorder.start(action: action) { newShortcut in
                         shortcut = newShortcut
                         isCleared = false
@@ -64,16 +64,18 @@ struct ShortcutRecorder: View {
 
             if showsClearButton && displayedShortcut != nil && !recorder.isRecording {
                 Button {
-                    clearShortcutBeforeRecording()
+                    clearShortcut()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: isCompact ? 11.5 : 13))
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("清除快捷键")
-                .accessibilityLabel("清除快捷键")
+                .accessibilityLabel("清除\(action.displayName)快捷键")
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: ShortcutStore.shortcutDidChange)) { notification in
@@ -91,6 +93,9 @@ struct ShortcutRecorder: View {
             shortcut = ShortcutStore.shortcut(for: newAction)
             isCleared = ShortcutStore.isShortcutCleared(for: newAction)
         }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled { recorder.cancel() }
+        }
         .onDisappear {
             recorder.cancel()
         }
@@ -98,10 +103,10 @@ struct ShortcutRecorder: View {
 
     private var accessibilityLabel: String {
         if recorder.isRecording {
-            return recorder.previewShortcut?.displayString ?? String(localized: "Press shortcut")
+            return recorder.previewShortcut?.displayString ?? "请按新快捷键，再次点击可取消"
         }
 
-        return displayedShortcut?.displayString ?? String(localized: "Record shortcut")
+        return "\(action.displayName) · \(displayedShortcut?.displayString ?? "未设置")，点击录入"
     }
 
     private var displayedShortcut: Shortcut? {
@@ -120,7 +125,7 @@ struct ShortcutRecorder: View {
         return defaultShortcut
     }
 
-    private func clearShortcutBeforeRecording() {
+    private func clearShortcut() {
         ShortcutStore.setShortcut(nil, for: action)
         shortcut = nil
         isCleared = true
@@ -151,7 +156,7 @@ struct ShortcutVisualization: View {
                 .font(.system(size: isCompact ? 11 : 12, weight: .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .foregroundStyle(isRecording ? .primary : .secondary)
+                .foregroundStyle(isRecording ? Color.primary : WorkspaceSurface.iris)
                 .padding(.horizontal, isCompact ? 4 : 6)
             }
         }
@@ -159,12 +164,14 @@ struct ShortcutVisualization: View {
         .frame(minWidth: shortcut == nil ? (isCompact ? 68 : 96) : nil, minHeight: isCompact ? 22 : 26)
         .fixedSize(horizontal: true, vertical: false)
         .background {
-            RoundedRectangle(cornerRadius: isCompact ? 6 : 6)
-                .fill(isRecording ? AppTheme.Accent.fill : AppTheme.Surface.control)
+            RoundedRectangle(cornerRadius: 6)
+                .fill(isRecording ? AppTheme.Accent.fill
+                      : shortcut == nil ? WorkspaceSurface.iris.opacity(0.08) : AppTheme.Surface.control)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: isCompact ? 6 : 6)
-                .stroke(isRecording ? AppTheme.Accent.border : AppTheme.Border.subtle, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(isRecording ? AppTheme.Accent.border
+                        : shortcut == nil ? WorkspaceSurface.iris.opacity(0.24) : AppTheme.Border.subtle, lineWidth: 1)
         }
     }
 }

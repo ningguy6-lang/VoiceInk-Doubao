@@ -4,6 +4,20 @@ struct CustomProviderManagementView: View {
     @ObservedObject var customModelManager: CustomCloudModelManager
     @ObservedObject var customAIProviderManager: CustomAIProviderManager
 
+    var query: String = ""
+
+    private var speechModels: [CustomCloudModel] {
+        customModelManager.customModels.filter {
+            AppSearchIndex.matches($0.displayName + " " + $0.modelName, query: query)
+        }
+    }
+
+    private var aiProviders: [CustomAIProviderConfig] {
+        customAIProviderManager.providers.filter {
+            AppSearchIndex.matches(([$0.name] + $0.models).joined(separator: " "), query: query)
+        }
+    }
+
     let onAddTranscriptionModel: () -> Void
     let onEditTranscriptionModel: (CustomCloudModel) -> Void
     let onDeleteTranscriptionModel: (CustomCloudModel) -> Void
@@ -27,13 +41,13 @@ struct CustomProviderManagementView: View {
                 onAdd: onAddTranscriptionModel
             )
 
-            if customModelManager.customModels.isEmpty {
+            if speechModels.isEmpty {
                 CustomProviderEmptyState(
                     systemImage: "waveform",
-                    title: "No Custom Transcription Models"
+                    title: query.isEmpty ? "No Custom Transcription Models" : "没有匹配的语音识别模型"
                 )
             } else {
-                ForEach(customModelManager.customModels) { model in
+                ForEach(speechModels) { model in
                     CustomModelCardView(
                         model: model,
                         deleteAction: {
@@ -55,13 +69,13 @@ struct CustomProviderManagementView: View {
                 onAdd: onAddEnhancementModel
             )
 
-            if customAIProviderManager.providers.isEmpty {
+            if aiProviders.isEmpty {
                 CustomProviderEmptyState(
                     systemImage: "sparkles",
-                    title: "No Custom Enhancement Models"
+                    title: query.isEmpty ? "No Custom Enhancement Models" : "没有匹配的后处理模型"
                 )
             } else {
-                ForEach(customAIProviderManager.providers) { provider in
+                ForEach(aiProviders) { provider in
                     CustomEnhancementModelRow(
                         provider: provider,
                         onEdit: {

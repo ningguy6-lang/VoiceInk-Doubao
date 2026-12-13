@@ -2,74 +2,46 @@ import SwiftUI
 
 struct DashboardInsightsView: View {
     @Binding var selectedPeriod: DashboardInsightPeriod
-    let dailyActivityPoints: [DashboardProductivityPoint]
-    let allTimeDailyActivityPoints: [DashboardProductivityPoint]
-    let peakHoursSummary: DashboardPeakHoursSummary
-    let isPeakHoursLocked: Bool
-    let timeSavedSummary: DashboardTimeSavedSummary
-    let modelUsage: ModelUsageSummary
-    let modelPerformanceSummaries: [ModelPerformanceSummary]
-    let onBack: () -> Void
+    let summary: DashboardStatsSummary
+    var onBack: (() -> Void)? = nil
     let onViewModelUsage: () -> Void
     let onViewModelPerformance: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            header
-
-            DashboardEditorialSummaryCard(
-                summary: timeSavedSummary
-            )
-
+        let totals = summary.totals(for: selectedPeriod)
+        let peak = summary.peakHours(for: selectedPeriod)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                if let onBack {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .semibold))
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(DashboardInsightButtonStyle())
+                    .help("返回历史记录")
+                    .accessibilityLabel("返回历史记录")
+                }
+                Text("使用统计").font(.system(size: 26, weight: .bold)).fixedSize()
+                BillingButton()
+                InsightPeriodPicker(title: "统计时段", selection: $selectedPeriod)
+            }
+            DashboardTimeSavedCard(totals: totals, compact: true)
+            HStack(spacing: 16) {
+                DashboardTrendCard(summary: summary, period: selectedPeriod)
+                DashboardPeakHoursCard(peak: peak)
+                    .frame(minWidth: 250, idealWidth: 275, maxWidth: 300)
+            }
+            .frame(height: 236)
             DashboardActivityCalendarCard(
-                points: allTimeDailyActivityPoints,
-                selectedPoints: dailyActivityPoints,
-                peakHoursSummary: peakHoursSummary,
-                isPeakHoursLocked: isPeakHoursLocked
+                points: summary.allTimeDailyActivity,
+                selectedPoints: summary.dailyActivity(for: selectedPeriod),
+                period: selectedPeriod
             )
-
-            ModelUsageCard(
-                summary: modelUsage,
-                onViewMore: onViewModelUsage
-            )
-
-            ModelPerformanceCard(
-                summaries: modelPerformanceSummaries,
-                onViewMore: onViewModelPerformance
-            )
+            ModelUsageCard(summary: summary.modelUsage(for: selectedPeriod), onViewMore: onViewModelUsage)
+            ModelPerformanceCard(summaries: summary.modelPerformance(for: selectedPeriod),
+                                 onViewMore: onViewModelPerformance)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
-            Button(action: onBack) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 36, height: 36)
-            }
-            .buttonStyle(DashboardInsightButtonStyle())
-            .help("返回历史记录")
-            .accessibilityLabel("返回历史记录")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("使用统计洞察")
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(AppTheme.Text.primary)
-
-                Text("深入了解你的语音转写效率、活跃时段与模型耗时表现。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(AppTheme.Text.secondary)
-            }
-            .layoutPriority(1)
-
-            Spacer(minLength: 16)
-
-            InsightPeriodPicker(
-                title: "Insights period",
-                selection: $selectedPeriod
-            )
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

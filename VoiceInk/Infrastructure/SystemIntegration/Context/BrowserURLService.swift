@@ -109,112 +109,31 @@ class BrowserURLService {
             throw BrowserURLError.browserNotRunning
         }
 
-        let task = Process()
-        task.launchPath = "/usr/bin/osascript"
-        task.arguments = [scriptURL.path]
-
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        task.standardError = pipe
-
         do {
-            logger.debug("▶️ Executing AppleScript for \(browser.displayName, privacy: .public)")
-            try await runAndWaitForExit(task, browser: browser)
-
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            if let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) {
-                if output.isEmpty {
-                    logger.error("❌ Empty output from AppleScript for \(browser.displayName, privacy: .public)")
-                    throw BrowserURLError.noActiveTab
-                }
-
-                // Check if output contains error messages
-                if output.lowercased().contains("error") {
-                    logger.error(
-                        "❌ AppleScript error for \(browser.displayName, privacy: .public): \(output, privacy: .private)")
-                    throw BrowserURLError.executionFailed
-                }
-
-                logger.debug(
-                    "✅ Successfully retrieved URL from \(browser.displayName, privacy: .public): \(output, privacy: .private)"
-                )
-                return output
-            } else {
-                logger.error("❌ Failed to decode output from AppleScript for \(browser.displayName, privacy: .public)")
-                throw BrowserURLError.executionFailed
-            }
+            let result = try await CommandProcess(
+                executable: URL(fileURLWithPath: "/usr/bin/osascript"), arguments: [scriptURL.path],
+                environment: { ShellCommandEnvironment.systemEnvironment() }
+            ).run(timeout: scriptTimeout)
+            return try Self.parseScriptOutput(Data(result.stdout.utf8), status: result.status)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch CustomCommandDeliveryError.timeout {
+            throw BrowserURLError.executionTimedOut
         } catch let error as BrowserURLError {
             throw error
-        } catch is CancellationError {
-            if task.isRunning {
-                task.terminate()
-            }
-            throw CancellationError()
         } catch {
-            logger.error(
-                "❌ AppleScript execution failed for \(browser.displayName, privacy: .public): \(error, privacy: .public)"
-            )
             throw BrowserURLError.executionFailed
         }
     }
 
-    private func runAndWaitForExit(_ task: Process, browser: BrowserType) async throws {
-        let state = OSAllocatedUnfairLock<CheckedContinuation<Void, Error>?>(initialState: nil)
-        let finished = OSAllocatedUnfairLock<Bool>(initialState: false)
-        let timeoutNanoseconds = UInt64(scriptTimeout * 1_000_000_000)
-
-        let finishOnce: @Sendable (Result<Void, Error>) -> Void = { result in
-            let continuation = state.withLock { box -> CheckedContinuation<Void, Error>? in
-                let c = box
-                box = nil
-                return c
-            }
-            finished.withLock { $0 = true }
-            switch result {
-            case .success:
-                continuation?.resume()
-            case .failure(let error):
-                continuation?.resume(throwing: error)
-            }
+    // osascript reports failure through its exit status. The URL itself may contain "error".
+    static func parseScriptOutput(_ data: Data, status: Int32) throws -> String {
+        guard status == 0, let output = String(data: data, encoding: .utf8) else {
+            throw BrowserURLError.executionFailed
         }
-
-        task.terminationHandler = { _ in
-            finishOnce(.success(()))
-        }
-
-        let timeoutTask = Task { [logger] in
-            try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-            guard !Task.isCancelled else { return }
-            let alreadyFinished = finished.withLock { $0 }
-            guard !alreadyFinished else { return }
-            if task.isRunning {
-                task.terminate()
-            }
-            logger.error("❌ AppleScript timed out for \(browser.displayName, privacy: .public)")
-            finishOnce(.failure(BrowserURLError.executionTimedOut))
-        }
-        defer { timeoutTask.cancel() }
-
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                let alreadyFinished = finished.withLock { $0 }
-                if alreadyFinished {
-                    continuation.resume()
-                    return
-                }
-                state.withLock { $0 = continuation }
-                do {
-                    try task.run()
-                } catch {
-                    finishOnce(.failure(error))
-                }
-            }
-        } onCancel: {
-            if task.isRunning {
-                task.terminate()
-            }
-            finishOnce(.failure(CancellationError()))
-        }
+        let url = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { throw BrowserURLError.noActiveTab }
+        return url
     }
 
     func isRunning(_ browser: BrowserType) -> Bool {

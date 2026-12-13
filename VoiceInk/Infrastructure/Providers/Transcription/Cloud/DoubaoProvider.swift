@@ -295,7 +295,7 @@ struct DoubaoProvider: CloudProvider {
         let apiMessage = headerValue("X-Api-Message", from: httpResponse)
         let logID = headerValue("X-Tt-Logid", from: httpResponse)
         Self.logger.notice(
-            "Doubao flash resource=\(resourceID, privacy: .public) http=\(httpResponse.statusCode, privacy: .public) code=\(apiCode ?? "none", privacy: .public) msg=\(apiMessage ?? "none", privacy: .public) logid=\(logID ?? "none", privacy: .public)"
+            "Doubao flash resource=\(resourceID, privacy: .public) http=\(httpResponse.statusCode, privacy: .public) code=\(apiCode ?? "none", privacy: .public) msg=\(apiMessage ?? "none", privacy: .private) logid=\(logID ?? "none", privacy: .private)"
         )
 
         if let authError = authErrorIfPresent(
@@ -354,7 +354,7 @@ struct DoubaoProvider: CloudProvider {
         let submitMessage = headerValue("X-Api-Message", from: submitResponse)
         let submitLogID = headerValue("X-Tt-Logid", from: submitResponse)
         Self.logger.notice(
-            "Doubao submit resource=\(resourceID, privacy: .public) http=\(submitResponse.statusCode, privacy: .public) code=\(submitCode ?? "none", privacy: .public) msg=\(submitMessage ?? "none", privacy: .public) logid=\(submitLogID ?? "none", privacy: .public)"
+            "Doubao submit resource=\(resourceID, privacy: .public) http=\(submitResponse.statusCode, privacy: .public) code=\(submitCode ?? "none", privacy: .public) msg=\(submitMessage ?? "none", privacy: .private) logid=\(submitLogID ?? "none", privacy: .private)"
         )
 
         if let authError = authErrorIfPresent(
@@ -425,7 +425,7 @@ struct DoubaoProvider: CloudProvider {
                 let queryLogID = headerValue("X-Tt-Logid", from: queryResponse)
                 let durationLabel = String(format: "%.1f", audioDurationSeconds)
                 Self.logger.notice(
-                    "Doubao query resource=\(resourceID, privacy: .public) http=\(queryResponse.statusCode, privacy: .public) code=\(queryCode ?? "none", privacy: .public) msg=\(queryMessage ?? "none", privacy: .public) audioSec=\(durationLabel, privacy: .public) polls=\(pollAttempt, privacy: .public) logid=\(queryLogID ?? "none", privacy: .public)"
+                    "Doubao query resource=\(resourceID, privacy: .public) http=\(queryResponse.statusCode, privacy: .public) code=\(queryCode ?? "none", privacy: .public) msg=\(queryMessage ?? "none", privacy: .private) audioSec=\(durationLabel, privacy: .public) polls=\(pollAttempt, privacy: .public) logid=\(queryLogID ?? "none", privacy: .private)"
                 )
             }
 
@@ -729,7 +729,7 @@ struct DoubaoProvider: CloudProvider {
             let apiMessage = headerValue("X-Api-Message", from: httpResponse)
             let logID = headerValue("X-Tt-Logid", from: httpResponse)
             Self.logger.notice(
-                "Doubao probe resource=\(resourceID, privacy: .public) http=\(httpResponse.statusCode, privacy: .public) code=\(apiCode ?? "none", privacy: .public) msg=\(apiMessage ?? "none", privacy: .public) logid=\(logID ?? "none", privacy: .public)"
+                "Doubao probe resource=\(resourceID, privacy: .public) http=\(httpResponse.statusCode, privacy: .public) code=\(apiCode ?? "none", privacy: .public) msg=\(apiMessage ?? "none", privacy: .private) logid=\(logID ?? "none", privacy: .private)"
             )
 
             if authErrorIfPresent(

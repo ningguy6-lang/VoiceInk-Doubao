@@ -2,16 +2,17 @@ import Foundation
 
 @MainActor
 class ModeShortcutManager {
-    private let shortcutMonitor = ShortcutMonitor(owner: "modes")
+    private let shortcutMonitor: ShortcutMonitor
     private let modeProvider: @MainActor () -> RecordingShortcutManager.Mode
     private let shortcutModeHandler: RecordingShortcutModeHandler
     private var shortcutChangeObserver: NSObjectProtocol?
-    private var monitoredActions = Set<ShortcutAction>()
 
     init(
+        recorderPanel: ShortcutMonitor,
         modeProvider: @escaping @MainActor () -> RecordingShortcutManager.Mode,
         shortcutModeHandler: RecordingShortcutModeHandler
     ) {
+        self.shortcutMonitor = ShortcutMonitor(owner: "modes", recorderPanel: recorderPanel)
         self.modeProvider = modeProvider
         self.shortcutModeHandler = shortcutModeHandler
 
@@ -57,8 +58,7 @@ class ModeShortcutManager {
     }
 
     func recordingModeDidChange() {
-        shortcutMonitor.resetShortcutStates(for: monitoredActions)
-        shortcutMonitor.updateStandaloneModifierActions(standaloneModifierActions)
+        refreshModeShortcuts(reason: "gesture-changed")
     }
 
     private func refreshModeShortcuts(reason: String) {
@@ -69,14 +69,14 @@ class ModeShortcutManager {
                 result[action] = shortcut
             }
         }
-        monitoredActions = Set(shortcuts.keys)
+        // Use one snapshot for the tap worker and both edges of each gesture.
+        let modes = Self.recordingModes(for: shortcuts, defaultMode: modeProvider())
 
         shortcutMonitor.start(
             shortcuts: shortcuts,
-            interruptibleActions: Set(shortcuts.keys),
-            standaloneModifierActions: standaloneModifierActions,
+            recordingModes: modes,
             onShortcutDown: { [weak self] action, eventTime in
-                guard let self else { return }
+                guard let self, let mode = modes[action] else { return }
                 guard let modeId = self.modeId(for: action) else {
                     ShortcutDiagnostics.notice("decision action=\(action.storageName) result=ignored reason=mode-unavailable")
                     return
@@ -84,16 +84,16 @@ class ModeShortcutManager {
                 await self.shortcutModeHandler.handleShortcutDown(
                     action: action,
                     eventTime: eventTime,
-                    mode: self.modeProvider(),
+                    mode: mode,
                     modeId: modeId
                 )
             },
             onShortcutUp: { [weak self] action, eventTime in
-                guard let self, case .mode(let modeId) = action else { return }
+                guard let self, case .mode(let modeId) = action, let mode = modes[action] else { return }
                 await self.shortcutModeHandler.handleShortcutUp(
                     action: action,
                     eventTime: eventTime,
-                    mode: self.modeProvider(),
+                    mode: mode,
                     modeId: modeId
                 )
             },
@@ -101,7 +101,7 @@ class ModeShortcutManager {
                 guard let self, case .mode = action else { return }
                 await self.shortcutModeHandler.handleInterruption(action: action, pressedAt: pressedAt)
             },
-            onStandaloneModifierChord: { [weak self] action in
+            onDoubleTapInterrupted: { [weak self] action in
                 self?.shortcutModeHandler.clearPendingDoubleTap(for: action)
             },
             onMonitoringReset: { [weak self] actions in
@@ -114,8 +114,12 @@ class ModeShortcutManager {
         )
     }
 
-    private var standaloneModifierActions: Set<ShortcutAction> {
-        modeProvider() == .toggle || modeProvider() == .doubleTap ? monitoredActions : []
+    static func recordingModes(
+        for shortcuts: [ShortcutAction: Shortcut], defaultMode: RecordingShortcutManager.Mode
+    ) -> [ShortcutAction: RecordingShortcutManager.Mode] {
+        shortcuts.keys.reduce(into: [:]) { modes, action in
+            modes[action] = ShortcutStore.gesture(for: action)?.mode ?? defaultMode
+        }
     }
 
     private func modeId(for action: ShortcutAction) -> UUID? {

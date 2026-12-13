@@ -19,6 +19,17 @@ struct RecordingStartOutcome: Equatable, Sendable {
     let requiresLiveSignalGate: Bool
 }
 
+struct RecordingStopOutcome: Sendable {
+    let fileURL: URL?
+    let duration: TimeInterval
+    let hasNonzeroSamples: Bool
+    let keptStandby: Bool
+
+    func isSilentRecording(at url: URL) -> Bool {
+        fileURL == url && !hasNonzeroSamples
+    }
+}
+
 final class CoreAudioRecorder: @unchecked Sendable {
     static let liveSignalPeakThreshold: Float = 1e-6
     static let standbyFreshnessNanoseconds: UInt64 = 350_000_000
@@ -375,6 +386,16 @@ final class CoreAudioRecorder: @unchecked Sendable {
         guard lastNs > 0 else { return false }
         let nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         return nowNs >= lastNs && (nowNs - lastNs) <= maxAge
+    }
+
+    /// Snapshot the finished WAV on the hardware queue, before the next recording can reset it.
+    func stopAndSummarize(keepStandby: Bool = false) -> RecordingStopOutcome {
+        let url = recordingURL
+        let keptStandby = stopRecording(keepStandby: keepStandby)
+        return RecordingStopOutcome(
+            fileURL: url, duration: output.duration,
+            hasNonzeroSamples: output.hasNonzeroSamples, keptStandby: keptStandby
+        )
     }
 
     /// Stops the current recording. When `keepStandby` is true and audio capture was healthy,
@@ -1214,7 +1235,7 @@ final class CoreAudioRecorder: @unchecked Sendable {
             getDeviceStringProperty(deviceID: deviceID, selector: kAudioDevicePropertyDeviceManufacturerCFString)
             ?? "Unknown"
 
-        logger.notice("🎙️ Device info: name=\(deviceName, privacy: .public), uid=\(deviceUID, privacy: .public)")
+        logger.notice("🎙️ Device info: name=\(deviceName, privacy: .private), uid=\(deviceUID, privacy: .private)")
         logger.notice(
             "🎙️ Device details: transport=\(transportType, privacy: .public), manufacturer=\(manufacturer, privacy: .public)"
         )
@@ -1410,6 +1431,11 @@ enum CoreAudioRecorderError: LocalizedError {
             .failedToStart(let status), .renderFailedDuringStart(let status):
             return status
         }
+    }
+
+    /// True when coreaudiod has stopped answering and macOS audio needs a restart.
+    static func isAudioSystemNotRunning(_ error: Error) -> Bool {
+        (error as? CoreAudioRecorderError)?.status == kAudioHardwareNotRunningError
     }
 
     var errorDescription: String? {

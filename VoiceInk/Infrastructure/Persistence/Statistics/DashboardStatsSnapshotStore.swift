@@ -71,7 +71,7 @@ final class DashboardStatsSnapshotStore: @unchecked Sendable {
             }
             return cachedSnapshot
         } catch {
-            logger.error("Failed to load dashboard stats snapshot: \(error, privacy: .public)")
+            logger.error("Failed to load dashboard stats snapshot: \(error, privacy: .private)")
             return nil
         }
     }
@@ -102,7 +102,7 @@ final class DashboardStatsSnapshotStore: @unchecked Sendable {
                 try data.write(to: snapshotURL, options: [.atomic])
                 userDefaults.removeObject(forKey: Self.staleDefaultsKey)
             } catch {
-                logger.error("Failed to save dashboard stats snapshot: \(error, privacy: .public)")
+                logger.error("Failed to save dashboard stats snapshot: \(error, privacy: .private)")
             }
         }
 

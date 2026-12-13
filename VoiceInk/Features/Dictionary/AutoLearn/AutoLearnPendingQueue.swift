@@ -324,7 +324,7 @@ actor AutoLearnPendingQueue {
             queuedCorrections.removeAll { archivedIDs.contains($0.candidateID) }
             return true
         } catch {
-            logger.error("Failed to archive incompatible Auto Learn candidates; retained in queue: \(error.localizedDescription, privacy: .public)")
+            logger.error("Failed to archive incompatible Auto Learn candidates; retained in queue: \(error.localizedDescription, privacy: .private)")
             return false
         }
     }

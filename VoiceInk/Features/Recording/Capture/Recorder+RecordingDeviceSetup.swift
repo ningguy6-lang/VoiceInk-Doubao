@@ -76,23 +76,25 @@ extension Recorder {
               deviceManager.recordingDeviceSession.pending?.id == request.id, let recorder else { return }
         let channels = request.target.flatMap { deviceManager.selectedInputChannels(for: $0.id) }
         let rollbackChannels = request.rollback.flatMap { deviceManager.selectedInputChannels(for: $0.id) }
-        let route: RecordingInput? = await withCheckedContinuation { continuation in
+        let (route, audioStopped): (RecordingInput?, Bool) = await withCheckedContinuation { continuation in
             audioSetupQueue.async { [logger] in
                 do {
                     try recorder.switchDevice(to: request.target?.id, expectedUID: request.target?.uid, selectedInputChannels: channels)
-                    continuation.resume(returning: request.target)
+                    continuation.resume(returning: (request.target, false))
                 } catch {
-                    logger.error("Failed to switch recording input: \(error, privacy: .public)")
+                    logger.error("Failed to switch recording input: \(error, privacy: .private)")
+                    var stopped = CoreAudioRecorderError.isAudioSystemNotRunning(error)
                     if let rollback = request.rollback {
                         do {
                             try recorder.switchDevice(to: rollback.id, expectedUID: rollback.uid, selectedInputChannels: rollbackChannels)
-                            continuation.resume(returning: rollback)
+                            continuation.resume(returning: (rollback, false))
                             return
                         } catch {
-                            logger.error("Failed to restore recording input: \(error, privacy: .public)")
+                            stopped = stopped || CoreAudioRecorderError.isAudioSystemNotRunning(error)
+                            logger.error("Failed to restore recording input: \(error, privacy: .private)")
                         }
                     }
-                    continuation.resume(returning: nil)
+                    continuation.resume(returning: (nil, stopped))
                 }
             }
         }
@@ -105,7 +107,7 @@ extension Recorder {
             if route == request.target { showRecordingDeviceNotification(for: route.id, isDeviceSwitch: true) }
         } else if deviceManager.recordingDeviceSession.pending == nil && !inputUnavailableNotified {
             inputUnavailableNotified = true
-            showNoFallbackNotification(reason: request.reason)
+            showNoFallbackNotification(reason: request.reason, audioStopped: audioStopped)
         }
     }
 
@@ -133,12 +135,13 @@ extension Recorder {
         }
     }
 
-    private func showNoFallbackNotification(reason: RecordingDeviceChangeReason) {
-        let presentation = AudioInputFailurePresentation.noUsableMicrophone(
-            internalMicrophoneBlockedByClosedLid: reason == .closedLid
-        )
+    private func showNoFallbackNotification(reason: RecordingDeviceChangeReason, audioStopped: Bool) {
+        let presentation = audioStopped ? AudioInputFailurePresentation.audioSystemNotRunning()
+            : AudioInputFailurePresentation.noUsableMicrophone(
+                internalMicrophoneBlockedByClosedLid: reason == .closedLid
+            )
         NotificationManager.shared.showNotification(
-            title: reason == .closedLid ? presentation.title
+            title: audioStopped || reason == .closedLid ? presentation.title
                 : String(localized: "Recording paused. Capture will resume when a microphone is available."),
             type: .error,
             duration: 7.0,

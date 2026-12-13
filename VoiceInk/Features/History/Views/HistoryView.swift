@@ -9,6 +9,7 @@ struct HistoryView: View {
 
     @Environment(\.modelContext) private var modelContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @EnvironmentObject private var navigation: MainWindowNavigation
     @State private var searchText = ""
     @State private var detailTranscription: Transcription?
     @FocusState private var isSearchFocused: Bool
@@ -89,26 +90,6 @@ struct HistoryView: View {
 
     private var allTimeSaved: TimeInterval {
         DashboardTimeSaving.timeSaved(words: statsSummary.totalWords, duration: statsSummary.totalDuration)
-    }
-
-    private var selectedTotals: DashboardMetricTotals {
-        statsSummary.totals(for: selectedInsightPeriod)
-    }
-
-    private var selectedTimeSavedSummary: DashboardTimeSavedSummary {
-        DashboardTimeSavedSummary(
-            timeSaved: DashboardTimeSaving.timeSaved(words: selectedTotals.words, duration: selectedTotals.duration),
-            wordCount: selectedTotals.words,
-            sessionCount: selectedTotals.count
-        )
-    }
-
-    private var selectedPeakHours: DashboardPeakHoursSummary {
-        statsSummary.peakHours(for: selectedInsightPeriod)
-    }
-
-    private var isPeakHoursLocked: Bool {
-        selectedTotals.duration < (30 * 60) || !selectedPeakHours.hasData
     }
 
     private func openDetail(_ transcription: Transcription) {
@@ -207,6 +188,14 @@ struct HistoryView: View {
             statsLoadTask?.cancel()
             statsLoadTask = nil
         }
+        .onChange(of: navigation.searchDestination, initial: true) { _, target in
+            guard target == .historySettings else { return }
+            detailTranscription = nil
+            isInsightsPresented = false
+            isSearchFocused = false
+            activePanel = .settings
+            navigation.searchDestination = nil
+        }
         .onChange(of: searchText) { _, _ in
             Task {
                 resetPagination()
@@ -242,13 +231,7 @@ struct HistoryView: View {
             ScrollView {
                 DashboardInsightsView(
                     selectedPeriod: $selectedInsightPeriod,
-                    dailyActivityPoints: statsSummary.dailyActivity(for: selectedInsightPeriod),
-                    allTimeDailyActivityPoints: statsSummary.allTimeDailyActivity,
-                    peakHoursSummary: selectedPeakHours,
-                    isPeakHoursLocked: isPeakHoursLocked,
-                    timeSavedSummary: selectedTimeSavedSummary,
-                    modelUsage: statsSummary.modelUsage(for: selectedInsightPeriod),
-                    modelPerformanceSummaries: statsSummary.modelPerformance(for: selectedInsightPeriod),
+                    summary: statsSummary,
                     onBack: { isInsightsPresented = false },
                     onViewModelUsage: { isModelUsagePanelPresented = true },
                     onViewModelPerformance: { isModelPerformancePanelPresented = true }

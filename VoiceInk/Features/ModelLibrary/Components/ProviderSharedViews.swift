@@ -27,6 +27,14 @@ struct ProviderBrandIcon: View {
                     .renderingMode(.original)
                     .scaledToFit()
                     .padding(size * 0.24)
+            } else if ["doubao", "deepseek"].contains(descriptor.providerKey.lowercased()) {
+                let speech = descriptor.providerKey.lowercased() == "doubao"
+                RoundedRectangle(cornerRadius: max(7, size * 0.25))
+                    .fill(LinearGradient(colors: speech ? [.cyan, .blue] : [.blue, .indigo],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: speech ? "waveform" : "sparkles")
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundStyle(.white)
             } else {
                 Image(systemName: fallbackSystemImage)
                     .font(.system(size: iconSize, weight: .semibold))

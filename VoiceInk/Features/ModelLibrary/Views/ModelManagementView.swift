@@ -12,9 +12,9 @@ enum ModelFilter: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .speechRecognition:
-            return "语音识别（听）"
+            return "语音识别"
         case .aiEnhancement:
-            return "AI 后处理（想）"
+            return "AI 后处理"
         case .custom:
             return "自定义接口"
         }
@@ -32,11 +32,21 @@ enum ModelFilter: String, CaseIterable, Identifiable {
     }
 }
 
+enum ModelLocation: String, CaseIterable {
+    case all = "全部"
+    case local = "本机"
+    case cloud = "云端"
+}
+
 struct ModelManagementView: View {
+    @EnvironmentObject private var navigation: MainWindowNavigation
+    @State private var location = ModelLocation.all
+    @State private var configuredOnly = false
+    @State private var query = ""
+
     @EnvironmentObject private var aiService: AIService
     @EnvironmentObject private var whisperModelManager: WhisperModelManager
     @EnvironmentObject private var transcriptionModelManager: TranscriptionModelManager
-    @ObservedObject private var modeManager = ModeManager.shared
     @StateObject private var customModelManager = CustomCloudModelManager.shared
     @StateObject private var customAIProviderManager = CustomAIProviderManager.shared
     @ObservedObject private var warmupCoordinator = WhisperModelWarmupCoordinator.shared
@@ -44,6 +54,7 @@ struct ModelManagementView: View {
 
     @State private var selectedFilter: ModelFilter = .speechRecognition
     @State private var activePanel: ModelManagementPanel?
+    @State private var showBilling = false
 
     @State private var isShowingDeleteAlert = false
     @State private var alertTitle = ""
@@ -93,42 +104,48 @@ struct ModelManagementView: View {
         activePanel = .customEnhancementModel(provider)
     }
 
-    private var activeModesUsingTranscriptionSummary: String {
-        let count = transcriptionModelManager.usableModels.count
-        guard count > 0 else { return "尚未配置可用识别模型" }
-        let activeModelName = modeManager.currentEffectiveConfiguration
-            .flatMap { mode in
-                switch ModeRuntimeResolver.transcriptionModelResolution(
-                    mode: mode,
-                    transcriptionModelManager: transcriptionModelManager
-                ) {
-                case .available(_, let model):
-                    return model.displayName
-                default:
-                    return nil
-                }
-            }
-        if let activeModelName {
-            return "共 \(count) 个可用 · 当前模式正用「\(activeModelName)」"
-        }
-        return "共 \(count) 个识别模型已就绪"
-    }
+    private var isASR: Bool { selectedFilter == .speechRecognition }
 
-    private var connectedAISummary: String {
-        let providers = aiService.connectedProviders
-        guard !providers.isEmpty else { return "未连接任何 AI 后处理服务" }
-        let names = providers.prefix(3).map(\.rawValue).joined(separator: "、")
-        let suffix = providers.count > 3 ? " 等 \(providers.count) 家" : ""
-        return "已连接：\(names)\(suffix)"
+    private func handleSearch(_ target: AppSearchDestination?) {
+        guard let target else { return }
+        var modelQuery = ""
+        switch target {
+        case .billing:
+            closePanel()
+            showBilling = true
+            navigation.searchDestination = nil
+            return
+        case .provider(let key):
+            guard let provider = ProviderDescriptor.catalog.first(where: { $0.id == key }) else { return }
+            selectedFilter = provider.hasTranscription ? .speechRecognition : .aiEnhancement
+            location = .cloud
+            openCloudProviderPanel(provider)
+        case .localModel(let title):
+            selectedFilter = .speechRecognition
+            location = .local
+            modelQuery = title
+            closePanel()
+        case .modelFilter(let filter):
+            selectedFilter = filter
+            location = .all
+            closePanel()
+        case .modelSettings:
+            activePanel = .settings
+        default: return
+        }
+        query = modelQuery
+        configuredOnly = false
+        navigation.searchDestination = nil
     }
 
     var body: some View {
         VStack(spacing: 0) {
             headerSection
 
+            ModelCatalogToolbar(filter: $selectedFilter, location: $location,
+                                configuredOnly: $configuredOnly, query: $query)
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    statusOverviewStrip
+                LazyVStack(alignment: .leading, spacing: 18) {
 
                     if SystemArchitecture.isIntelMac {
                         intelMacWarningBanner
@@ -142,6 +159,10 @@ struct ModelManagementView: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .id(selectedFilter)
+        }
+        .onChange(of: navigation.searchDestination, initial: true) { _, destination in
+            handleSearch(destination)
         }
         .frame(minWidth: 600, minHeight: 500)
         .sidePanel(
@@ -152,6 +173,7 @@ struct ModelManagementView: View {
         ) {
             modelPanelContent
         }
+        .sheet(isPresented: $showBilling) { BillingSheet() }
         .alert(isPresented: $isShowingDeleteAlert) {
             Alert(
                 title: Text(alertTitle),
@@ -167,85 +189,14 @@ struct ModelManagementView: View {
             title: "模型中心",
             infoMessage: "分别管理负责听清语音的「语音识别模型」与负责润色/翻译/问答/指令的「AI 后处理模型」，配置后可在工作台任意模式中选用。"
         ) {
-            settingsButton
-        }
-    }
-
-    private var statusOverviewStrip: some View {
-        HStack(spacing: 10) {
-            overviewBadgeCard(
-                icon: "waveform",
-                tint: Color(nsColor: .systemTeal),
-                title: "语音识别（ASR）",
-                detail: activeModesUsingTranscriptionSummary,
-                isActive: selectedFilter == .speechRecognition
-            ) {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    selectedFilter = .speechRecognition
-                    activePanel = nil
+            HStack(spacing: 12) {
+                Button { showBilling = true } label: {
+                    Label("余额与费用", systemImage: "wallet.pass")
                 }
-            }
-
-            overviewBadgeCard(
-                icon: "sparkles",
-                tint: Color(nsColor: .systemPurple),
-                title: "AI 后处理（LLM）",
-                detail: connectedAISummary,
-                isActive: selectedFilter == .aiEnhancement
-            ) {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    selectedFilter = .aiEnhancement
-                    activePanel = nil
-                }
+                .buttonStyle(.bordered)
+                settingsButton
             }
         }
-    }
-
-    private func overviewBadgeCard(
-        icon: String,
-        tint: Color,
-        title: String,
-        detail: String,
-        isActive: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 30, height: 30)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(tint.opacity(0.14))
-                    )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(isActive ? tint.opacity(0.08) : AppMaterialCardBackground.fill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(isActive ? tint.opacity(0.45) : AppTheme.Border.card, lineWidth: isActive ? 1.25 : 0.9)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -290,17 +241,14 @@ struct ModelManagementView: View {
 
     private var availableModelsSection: some View {
         VStack(alignment: .leading, spacing: 18) {
-            modelFilterPicker
-
             switch selectedFilter {
-            case .speechRecognition:
-                speechRecognitionSection
-            case .aiEnhancement:
-                aiEnhancementSection
+            case .speechRecognition, .aiEnhancement:
+                catalog
             case .custom:
                 CustomProviderManagementView(
                     customModelManager: customModelManager,
                     customAIProviderManager: customAIProviderManager,
+                    query: query,
                     onAddTranscriptionModel: {
                         openCustomTranscriptionModelPanel()
                     },
@@ -325,33 +273,6 @@ struct ModelManagementView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var modelFilterPicker: some View {
-        HStack(spacing: 10) {
-            ForEach(ModelFilter.allCases, id: \.self) { filter in
-                Button(action: {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
-                        selectedFilter = filter
-                    }
-                    activePanel = nil
-                }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: filter.iconName)
-                            .font(.system(size: 12, weight: .semibold))
-                        Text(filter.title)
-                            .font(.system(size: 13.5, weight: selectedFilter == filter ? .semibold : .medium))
-                    }
-                    .foregroundColor(selectedFilter == filter ? .primary : .primary.opacity(0.68))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(
-                        AppMaterialCardBackground(isSelected: selectedFilter == filter, cornerRadius: 20)
-                    )
-                }
-                .buttonStyle(PlainButtonStyle())
-            }
-        }
-    }
-
     private var settingsButton: some View {
         AppIconButton(
             systemName: "gearshape.fill",
@@ -361,72 +282,61 @@ struct ModelManagementView: View {
         }
     }
 
-    // MARK: - Speech Recognition (ASR)
-
-    private var speechRecognitionSection: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            CloudProviderManagementView(
-                selectedProviderID: selectedCloudProviderID,
-                capabilityFilter: .transcriptionOnly,
-                onSelectProvider: openCloudProviderPanel
-            )
-            .environmentObject(aiService)
-            .environmentObject(transcriptionModelManager)
-
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("本机离线识别模型")
-                        .font(.system(size: 14.5, weight: .semibold))
-                    Text("完全在本地运行，无需联网；包含 Apple 系统语音、Whisper 与 FluidAudio 模型。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                ForEach(appleSpeechModels, id: \.id) { model in
-                    localModelCard(model)
-                }
-
-                ForEach(downloadableLocalModels, id: \.id) { model in
-                    localModelCard(model)
-                }
-
-                importLocalModelButton
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    private func matches(_ text: String) -> Bool {
+        AppSearchIndex.matches(text, query: query)
     }
 
-    // MARK: - AI Enhancement (LLM)
+    private var cloudEntries: [ProviderEntry] {
+        guard location != .local else { return [] }
+        return ProviderDescriptor.catalog.compactMap { descriptor in
+            guard isASR ? descriptor.hasTranscription : descriptor.hasEnhancement else { return nil }
+            let names = isASR ? descriptor.transcriptionModels.map(\.displayName)
+                : descriptor.aiProvider.map { aiService.availableModels(for: $0) } ?? []
+            guard matches(([descriptor.displayName, descriptor.searchTerms] + names).joined(separator: " ")) else { return nil }
+            let configured = descriptor.hasCredential
+            guard !configuredOnly || configured else { return nil }
+            return ProviderEntry(descriptor: descriptor, names: names, configured: configured)
+        }
+        .sorted { $0.configured && !$1.configured }
+    }
 
-    private var aiEnhancementSection: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            CloudProviderManagementView(
-                selectedProviderID: selectedCloudProviderID,
-                capabilityFilter: .enhancementOnly,
-                onSelectProvider: openCloudProviderPanel
-            )
-            .environmentObject(aiService)
-            .environmentObject(transcriptionModelManager)
+    private var catalog: some View {
+        let providers = cloudEntries
+        let offline = isASR && location != .cloud ? localModels : []
+        let showAI = !isASR && location != .cloud
+        let showRefine = showAI && matches("VoiceInk Refine 本地 润色 离线") && (!configuredOnly || voiceInkRefineService.isAvailableInModes)
+        let ollama = showAI && matches("Ollama 本地 服务 " + aiService.availableModels(for: .ollama).joined(separator: " "))
+            && (!configuredOnly || aiService.connectedProviders.contains(.ollama))
+        let cli = showAI && matches("CLI 本地 命令行 脚本") && (!configuredOnly || aiService.connectedProviders.contains(.localCLI))
+        let showImport = isASR && location != .cloud && !configuredOnly && query.isEmpty
 
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("本机 AI 后处理引擎")
-                        .font(.system(size: 14.5, weight: .semibold))
-                    Text("可在本地运行润色模型、Ollama 服务或自定义 CLI 命令行工具。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 16) {
+            if !providers.isEmpty {
+                CloudProviderSection(entries: providers, isASR: isASR, selectedID: selectedCloudProviderID,
+                                     open: openCloudProviderPanel)
+            }
+            if !offline.isEmpty || showImport || showRefine || ollama || cli {
+                WorkspaceSectionTitle(title: "本机模型与工具", symbol: "desktopcomputer",
+                                      detail: isASR ? "下载到本机后可离线识别" : "自定义命令和服务地址可能使用网络")
+                    .padding(.top, providers.isEmpty ? 0 : 6)
+                ForEach(offline, id: \.id) { model in localModelCard(model) }
+                if showImport { importLocalModelButton }
+                if showRefine {
+                    VoiceInkRefineModelCardView(service: voiceInkRefineService, deleteAction: deleteVoiceInkRefineModel)
                 }
-
-                VoiceInkRefineModelCardView(
-                    service: voiceInkRefineService,
-                    deleteAction: deleteVoiceInkRefineModel
-                )
-
-                LocalEnhancementServiceManagementView()
-                    .environmentObject(aiService)
+                if ollama || cli {
+                    LocalEnhancementServiceManagementView(showOllama: ollama, showCLI: cli)
+                        .environmentObject(aiService)
+                }
+            } else if providers.isEmpty {
+                ContentUnavailableView {
+                    Label("没有匹配的模型", systemImage: "line.3.horizontal.decrease.circle")
+                } actions: {
+                    Button("清除筛选") { query = ""; location = .all; configuredOnly = false }
+                }
+                .padding(.top, 48)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func localModelCard(_ model: any TranscriptionModel) -> some View {
@@ -498,19 +408,11 @@ struct ModelManagementView: View {
     }
 
     private var localModels: [any TranscriptionModel] {
-        transcriptionModelManager.allAvailableModels.filter {
-            ($0.provider == .whisper || $0.provider == .nativeApple || $0.provider == .fluidAudio
-                || $0.provider == .transcribeCpp)
-                && transcriptionModelManager.isAvailableOnCurrentOS($0)
+        transcriptionModelManager.allAvailableModels.filter { model in
+            model.provider.isLocalRecognition && transcriptionModelManager.isAvailableOnCurrentOS(model)
+                && matches(model.displayName + " " + model.provider.rawValue + " " + model.name + " 本地 离线")
+                && (!configuredOnly || transcriptionModelManager.isModelUsable(model))
         }
-    }
-
-    private var appleSpeechModels: [any TranscriptionModel] {
-        localModels.filter { $0.provider == .nativeApple }
-    }
-
-    private var downloadableLocalModels: [any TranscriptionModel] {
-        localModels.filter { $0.provider != .nativeApple }
     }
 
     private func deleteLocalModel(_ model: any TranscriptionModel) {
@@ -560,5 +462,77 @@ struct ModelManagementView: View {
                 await whisperModelManager.importWhisperModel(from: url)
             }
         }
+    }
+}
+
+struct ModelCatalogToolbar: View {
+    @Binding var filter: ModelFilter
+    @Binding var location: ModelLocation
+    @Binding var configuredOnly: Bool
+    @Binding var query: String
+
+    var body: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 12) {
+                HStack(spacing: 3) {
+                    ForEach(ModelFilter.allCases) { item in
+                        Button {
+                            filter = item
+                            query = ""
+                        } label: {
+                            Label(item.title, systemImage: item.iconName)
+                                .font(.callout.weight(.semibold))
+                                .foregroundStyle(filter == item ? WorkspaceSurface.iris : Color.secondary)
+                                .padding(.horizontal, 12)
+                                .frame(height: 32)
+                                .background {
+                                    if filter == item { WorkspaceSurface(tint: WorkspaceSurface.iris, radius: 9) }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(filter == item ? .isSelected : [])
+                    }
+                }
+                .padding(3)
+                .background(AppTheme.Surface.subtle, in: RoundedRectangle(cornerRadius: 12))
+                Spacer()
+                HStack(spacing: 7) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索模型或服务商", text: $query)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .accessibilityLabel("清空搜索")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(minWidth: 155, maxWidth: 245, minHeight: 33)
+                .background(WorkspaceSurface(radius: 10))
+            }
+            if filter != .custom {
+                HStack(spacing: 6) {
+                    ForEach(ModelLocation.allCases, id: \.self) { item in
+                        Button { location = item } label: {
+                            Text(item.rawValue)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(location == item ? WorkspaceSurface.iris : Color.secondary)
+                                .padding(.horizontal, 14).padding(.vertical, 6)
+                                .background(location == item ? WorkspaceSurface.iris.opacity(0.12) : .clear, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(location == item ? .isSelected : [])
+                    }
+                    Spacer()
+                    Toggle("仅已配置", isOn: $configuredOnly).toggleStyle(.switch).controlSize(.small)
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) { Divider().opacity(0.55) }
     }
 }

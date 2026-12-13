@@ -141,14 +141,16 @@ struct InsightEmptyState: View {
 
 struct ModelPreviewCardHeader: View {
     let title: LocalizedStringKey
+    let symbol: String
     var infoTip: LocalizedStringKey?
     let viewMoreHelp: String
     let onViewMore: () -> Void
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
+            Image(systemName: symbol).foregroundStyle(WorkspaceSurface.iris)
             Text(title)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.headline)
                 .foregroundStyle(AppTheme.Text.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.84)

@@ -248,7 +248,7 @@ final class FluidAudioStreamingProvider: StreamingTranscriptionProvider {
             }
 
         } catch {
-            logger.error("Transcription pass failed: \(error, privacy: .public)")
+            logger.error("Transcription pass failed: \(error, privacy: .private)")
             eventsContinuation?.yield(.error(error))
         }
     }
@@ -288,7 +288,7 @@ final class FluidAudioStreamingProvider: StreamingTranscriptionProvider {
             guard !text.isEmpty else { return nil }
             return text
         } catch {
-            logger.error("Final transcription failed: \(error, privacy: .public)")
+            logger.error("Final transcription failed: \(error, privacy: .private)")
             return nil
         }
     }

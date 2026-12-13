@@ -345,7 +345,7 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
                 }
             }
             Self.logger.error(
-                "Doubao streaming connect failed resource=\(resourceID, privacy: .public) error=\(detailedError.localizedDescription, privacy: .public)"
+                "Doubao streaming connect failed resource=\(resourceID, privacy: .public) error=\(detailedError.localizedDescription, privacy: .private)"
             )
             throw detailedError
         }
@@ -566,7 +566,7 @@ final class DoubaoStreamingProvider: StreamingTranscriptionProvider {
                     break
                 } catch {
                     if !Task.isCancelled {
-                        Self.logger.error("Doubao streaming receive ended: \(error.localizedDescription, privacy: .public)")
+                        Self.logger.error("Doubao streaming receive ended: \(error.localizedDescription, privacy: .private)")
                         self.eventsContinuation?.yield(.error(error))
                     }
                     break

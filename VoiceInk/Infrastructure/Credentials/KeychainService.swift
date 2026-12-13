@@ -1,13 +1,10 @@
+import Darwin
 import Foundation
 import Security
 import os
 
-/// Stores credentials locally without iCloud synchronization.
-///
-/// In `LOCAL_BUILD` (ad-hoc signed builds without an Apple Developer certificate), macOS Login Keychain
-/// repeatedly triggers `SecurityAgent` password prompts on every read/rebuild because ad-hoc binaries
-/// only have a mutable `cdhash`. Local builds therefore store credentials in an owner-only (`0600`)
-/// local file under Application Support, while signed production builds use the local Data Protection Keychain.
+/// The local build uses an encrypted file when linked to 1Password.
+/// Its key is installed once, before app services and API key caches exist.
 final class KeychainService {
     static let shared = KeychainService()
 
@@ -31,14 +28,16 @@ final class KeychainService {
     private let logger = Logger(subsystem: "com.prakashjoshipax.voiceink", category: "KeychainService")
 
     #if LOCAL_BUILD
-        private let localStoreLock = OSAllocatedUnfairLock<[String: String]?>(initialState: nil)
+        private let localStoreLock = OSAllocatedUnfairLock<[String: Data]?>(initialState: nil)
         private let defaults: UserDefaults
         private let defaultsDomain: String
         private let legacyLocalPrefix = "LocalKeychain_"
-        private let localStoreDirectoryURL: URL
-        private var localStoreFileURL: URL {
-            localStoreDirectoryURL.appendingPathComponent("local-credentials.json", isDirectory: false)
-        }
+        private let localFile: LocalCredentialFile
+        // Accessed only while holding localStoreLock.
+        private var cipher: LocalCredentialCipher?
+        static let protectionPreference = "VoiceInk.security.onePasswordEnabled"
+        static let setupPreference = "VoiceInk.security.onePasswordSetup"
+        private static let pendingReference = "VoiceInk.security.onePasswordPendingRef"
     #else
         private let service = "com.prakashjoshipax.VoiceInk"
     #endif
@@ -47,7 +46,7 @@ final class KeychainService {
         init(localDirectory: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("com.prakashjoshipax.VoiceInk", isDirectory: true),
              defaults: UserDefaults = .standard, domain: String = Bundle.main.bundleIdentifier!) {
-            self.localStoreDirectoryURL = localDirectory
+            self.localFile = LocalCredentialFile(directory: localDirectory)
             self.defaults = defaults
             self.defaultsDomain = domain
         }
@@ -65,7 +64,7 @@ final class KeychainService {
         accessibility: Accessibility? = nil
     ) -> Bool {
         guard let data = value.data(using: .utf8) else {
-            logger.error("Failed to convert value to data for key: \(key, privacy: .public)")
+            logger.error("Failed to convert value to data for key: \(key, privacy: .private)")
             return false
         }
         return save(data: data, forKey: key, accessibility: accessibility)
@@ -79,10 +78,9 @@ final class KeychainService {
         accessibility: Accessibility? = nil
     ) -> Bool {
         #if LOCAL_BUILD
-            let encoded = data.base64EncodedString()
             let saved = localStoreLock.withLock { cache -> Bool in
-                var store = loadLocalStoreLocked(&cache)
-                store[key] = encoded
+                guard var store = try? loadLocalStoreLocked(&cache, refresh: true) else { return false }
+                store[key] = data
                 guard persistLocalStoreLocked(store) else {
                     return false
                 }
@@ -91,7 +89,7 @@ final class KeychainService {
             }
             if saved {
                 removeLegacyLocalFallback(forKey: key)
-                logger.info("Successfully saved local credential for key: \(key, privacy: .public)")
+                logger.info("Successfully saved local credential for key: \(key, privacy: .private)")
             }
             return saved
         #else
@@ -101,13 +99,13 @@ final class KeychainService {
             let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
 
             if updateStatus == errSecSuccess {
-                logger.info("Successfully updated keychain item for key: \(key, privacy: .public)")
+                logger.info("Successfully updated keychain item for key: \(key, privacy: .private)")
                 return true
             }
 
             guard updateStatus == errSecItemNotFound else {
                 logger.error(
-                    "Failed to update keychain item for key: \(key, privacy: .public), status: \(updateStatus, privacy: .public)"
+                    "Failed to update keychain item for key: \(key, privacy: .private), status: \(updateStatus, privacy: .public)"
                 )
                 return false
             }
@@ -118,25 +116,25 @@ final class KeychainService {
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
 
             if addStatus == errSecSuccess {
-                logger.info("Successfully saved keychain item for key: \(key, privacy: .public)")
+                logger.info("Successfully saved keychain item for key: \(key, privacy: .private)")
                 return true
             }
 
             if addStatus == errSecDuplicateItem {
                 let retryStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
                 if retryStatus == errSecSuccess {
-                    logger.info("Successfully updated concurrently created keychain item for key: \(key, privacy: .public)")
+                    logger.info("Successfully updated concurrently created keychain item for key: \(key, privacy: .private)")
                     return true
                 }
 
                 logger.error(
-                    "Failed to update concurrently created keychain item for key: \(key, privacy: .public), status: \(retryStatus, privacy: .public)"
+                    "Failed to update concurrently created keychain item for key: \(key, privacy: .private), status: \(retryStatus, privacy: .public)"
                 )
                 return false
             }
 
             logger.error(
-                "Failed to save keychain item for key: \(key, privacy: .public), status: \(addStatus, privacy: .public)"
+                "Failed to save keychain item for key: \(key, privacy: .private), status: \(addStatus, privacy: .public)"
             )
             return false
         #endif
@@ -155,7 +153,7 @@ final class KeychainService {
         switch readData(forKey: key) {
         case .value(let data):
             guard let value = String(data: data, encoding: .utf8) else {
-                logger.error("Failed to decode credential string for key: \(key, privacy: .public)")
+                logger.error("Failed to decode credential string for key: \(key, privacy: .private)")
                 return .unavailable(errSecDecode)
             }
             return .value(value)
@@ -177,17 +175,11 @@ final class KeychainService {
     /// Retrieves data while preserving the Security framework status.
     func readData(forKey key: String) -> ReadResult<Data> {
         #if LOCAL_BUILD
-            let encoded = localStoreLock.withLock { cache -> String? in
-                let store = loadLocalStoreLocked(&cache)
-                return store[key]
+            let snapshot = localStoreLock.withLock { cache in
+                try? loadLocalStoreLocked(&cache)
             }
-            if let encoded {
-                guard let data = Data(base64Encoded: encoded) else {
-                    logger.error("Local credential store returned invalid base64 for key: \(key, privacy: .public)")
-                    return .unavailable(errSecDecode)
-                }
-                return .value(data)
-            }
+            guard let snapshot else { return .unavailable(errSecDecode) }
+            if let data = snapshot[key] { return .value(data) }
 
             if let legacyData = defaults.data(forKey: legacyLocalPrefix + key) {
                 _ = save(data: legacyData, forKey: key)
@@ -204,7 +196,7 @@ final class KeychainService {
 
             if status == errSecSuccess {
                 guard let data = result as? Data else {
-                    logger.error("Keychain returned invalid data for key: \(key, privacy: .public)")
+                    logger.error("Keychain returned invalid data for key: \(key, privacy: .private)")
                     return .unavailable(errSecDecode)
                 }
                 return .value(data)
@@ -215,7 +207,7 @@ final class KeychainService {
             }
 
             logger.error(
-                "Failed to retrieve keychain item for key: \(key, privacy: .public), status: \(status, privacy: .public)"
+                "Failed to retrieve keychain item for key: \(key, privacy: .private), status: \(status, privacy: .public)"
             )
             return .unavailable(status)
         #endif
@@ -226,7 +218,7 @@ final class KeychainService {
     func delete(forKey key: String) -> Bool {
         #if LOCAL_BUILD
             let removed = localStoreLock.withLock { cache -> Bool in
-                var store = loadLocalStoreLocked(&cache)
+                guard var store = try? loadLocalStoreLocked(&cache, refresh: true) else { return false }
                 if store.removeValue(forKey: key) != nil {
                     guard persistLocalStoreLocked(store) else {
                         return false
@@ -237,7 +229,7 @@ final class KeychainService {
             }
             if removed {
                 removeLegacyLocalFallback(forKey: key)
-                logger.info("Successfully deleted local credential for key: \(key, privacy: .public)")
+                logger.info("Successfully deleted local credential for key: \(key, privacy: .private)")
             }
             return removed
         #else
@@ -246,12 +238,12 @@ final class KeychainService {
 
             if status == errSecSuccess || status == errSecItemNotFound {
                 if status == errSecSuccess {
-                    logger.info("Successfully deleted keychain item for key: \(key, privacy: .public)")
+                    logger.info("Successfully deleted keychain item for key: \(key, privacy: .private)")
                 }
                 return true
             } else {
                 logger.error(
-                    "Failed to delete keychain item for key: \(key, privacy: .public), status: \(status, privacy: .public)"
+                    "Failed to delete keychain item for key: \(key, privacy: .private), status: \(status, privacy: .public)"
                 )
                 return false
             }
@@ -262,10 +254,11 @@ final class KeychainService {
     /// (for example while it's locked), so callers can tell that apart from a missing key.
     func exists(forKey key: String) -> Bool? {
         #if LOCAL_BUILD
-            let present = localStoreLock.withLock { cache -> Bool in
-                let store = loadLocalStoreLocked(&cache)
+            let present = localStoreLock.withLock { cache -> Bool? in
+                guard let store = try? loadLocalStoreLocked(&cache) else { return nil }
                 return store[key] != nil
             }
+            guard let present else { return nil }
             if present {
                 return true
             }
@@ -282,7 +275,7 @@ final class KeychainService {
                 return false
             default:
                 logger.error(
-                    "Failed to check keychain item for key: \(key, privacy: .public), status: \(status, privacy: .public)"
+                    "Failed to check keychain item for key: \(key, privacy: .private), status: \(status, privacy: .public)"
                 )
                 return nil
             }
@@ -293,17 +286,15 @@ final class KeychainService {
     /// Enumerate this service only, including credentials for custom providers.
     func backupItems() throws -> [String: Data] {
         #if LOCAL_BUILD
-            return try localStoreLock.withLock { _ in
+            return try localStoreLock.withLock { cache in
                 let domain = defaults.persistentDomain(forName: defaultsDomain) ?? [:]
                 var items = domain.reduce(into: [String: Data]()) { result, item in
                     if item.key.hasPrefix(legacyLocalPrefix), let bytes = item.value as? Data {
                         result[String(item.key.dropFirst(legacyLocalPrefix.count))] = bytes
                     }
                 }
-                if FileManager.default.fileExists(atPath: localStoreFileURL.path) {
-                    let saved = try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: localStoreFileURL))
-                    items.merge(saved) { _, new in new }
-                }
+                let saved = try loadLocalStoreLocked(&cache, refresh: true)
+                items.merge(saved) { _, new in new }
                 return items
             }
         #else
@@ -332,9 +323,8 @@ final class KeychainService {
     func replaceBackupItems(_ items: [String: Data]) throws {
         #if LOCAL_BUILD
             try localStoreLock.withLock { cache in
-                let encoded = items.mapValues { $0.base64EncodedString() }
-                guard persistLocalStoreLocked(encoded) else { throw CocoaError(.fileWriteUnknown) }
-                cache = encoded
+                guard persistLocalStoreLocked(items) else { throw CocoaError(.fileWriteUnknown) }
+                cache = items
             }
             let domain = defaults.persistentDomain(forName: defaultsDomain) ?? [:]
             for key in domain.keys where key.hasPrefix(legacyLocalPrefix) {
@@ -356,38 +346,28 @@ final class KeychainService {
     // MARK: - Private Helpers
 
     #if LOCAL_BUILD
-        private func loadLocalStoreLocked(_ cache: inout [String: String]?) -> [String: String] {
-            if let cache {
-                return cache
+        // A legacy JSON store is only used until the user enables protection.
+        // Never reinterpret an unreadable store as empty.
+        private func loadLocalStoreLocked(
+            _ cache: inout [String: Data]?, refresh: Bool = false
+        ) throws -> [String: Data] {
+            if !refresh, let cache { return cache }
+            cache = nil
+            guard cipher != nil || !defaults.bool(forKey: Self.protectionPreference) else {
+                throw CredentialProtectionError.unreadable
             }
-
-            guard let data = try? Data(contentsOf: localStoreFileURL),
-                let decoded = try? JSONDecoder().decode([String: String].self, from: data)
-            else {
-                let empty: [String: String] = [:]
-                cache = empty
-                return empty
-            }
-
+            let decoded = try localFile.read(using: cipher)
             cache = decoded
             return decoded
         }
 
-        private func persistLocalStoreLocked(_ store: [String: String]) -> Bool {
-            let fileManager = FileManager.default
+        private func persistLocalStoreLocked(_ store: [String: Data]) -> Bool {
             do {
-                try fileManager.createDirectory(
-                    at: localStoreDirectoryURL,
-                    withIntermediateDirectories: true,
-                    attributes: [.posixPermissions: 0o700]
-                )
-                try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: localStoreDirectoryURL.path)
-                let data = try JSONEncoder().encode(store)
-                try data.write(to: localStoreFileURL, options: [.atomic])
-                try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: localStoreFileURL.path)
+                guard cipher != nil || !defaults.bool(forKey: Self.protectionPreference) else { return false }
+                try localFile.write(store, using: cipher)
                 return true
             } catch {
-                logger.error("Failed to persist local credentials: \(error.localizedDescription, privacy: .public)")
+                logger.error("Failed to persist local credentials: \(error.localizedDescription, privacy: .private)")
                 return false
             }
         }
@@ -413,3 +393,64 @@ final class KeychainService {
         }
     #endif
 }
+
+#if LOCAL_BUILD
+extension KeychainService {
+    var isProtected: Bool { localStoreLock.withLock { _ in cipher != nil } }
+
+    /// No asynchronous work occurs with the store lock held. Nothing is committed
+    /// until the newly created key has been read back through the official client.
+    func prepareLocalCredentials(using client: OnePasswordClient, enable: Bool,
+                                 recoveryDirectory: URL? = nil) async throws {
+        if isProtected { return }
+        let original = try localFile.readRaw()
+        let recovery = try recoveryDirectory.flatMap { try LocalCredentialFile(directory: $0).readRaw() }
+        let originalReference = try original.flatMap(LocalCredentialCipher.reference)
+        let recoveryReference = try recovery.flatMap(LocalCredentialCipher.reference)
+        let enforced = defaults.bool(forKey: Self.protectionPreference)
+        let pending = defaults.stringArray(forKey: Self.pendingReference)
+        let setup = enable || defaults.bool(forKey: Self.setupPreference)
+        if let ref = originalReference ?? recoveryReference {
+            let key = try await client.unlock(ref)
+            guard let bytes = originalReference == nil ? recovery : original else {
+                throw CredentialProtectionError.unreadable
+            }
+            let items = try key.open(bytes)
+            try localStoreLock.withLock { cached in
+                guard try localFile.readRaw() == original else { throw CredentialProtectionError.changed }
+                cipher = key
+                cached = items
+            }
+        } else {
+            guard !enforced else { throw CredentialProtectionError.unreadable }
+            guard setup || pending != nil else { return }
+            guard recoveryDirectory == nil else { throw CredentialProtectionError.changed }
+            // Validate all legacy values before asking 1Password to create anything.
+            let legacy = try backupItems()
+            let ref: OnePasswordItemID
+            if let pending {
+                guard pending.count == 2 else { throw CredentialProtectionError.invalidItem }
+                ref = try OnePasswordItemID(vault: pending[0], item: pending[1])
+            } else {
+                ref = try await client.createMaster()
+                defaults.set([ref.vault, ref.item], forKey: Self.pendingReference)
+            }
+            let key = try await client.unlock(ref)
+            try Task.checkCancellation()
+            try localStoreLock.withLock { cached in
+                guard try localFile.readRaw() == original else { throw CredentialProtectionError.changed }
+                try localFile.write(legacy, using: key)
+                cipher = key
+                cached = legacy
+            }
+        }
+        defaults.set(true, forKey: Self.protectionPreference)
+        defaults.removeObject(forKey: Self.pendingReference)
+        defaults.removeObject(forKey: Self.setupPreference)
+        let domain = defaults.persistentDomain(forName: defaultsDomain) ?? [:]
+        for key in domain.keys where key.hasPrefix(legacyLocalPrefix) {
+            defaults.removeObject(forKey: key)
+        }
+    }
+}
+#endif

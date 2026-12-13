@@ -26,7 +26,7 @@ struct Shortcut: Codable, Equatable, Sendable {
     }
 
     var diagnosticDescription: String {
-        "kind=\(kind.rawValue),code=\(keyCode),modifiers=0x\(String(modifierFlags.rawValue, radix: 16))"
+        "kind=\(kind.rawValue)"
     }
 
     var isCurrentlyPressed: Bool {

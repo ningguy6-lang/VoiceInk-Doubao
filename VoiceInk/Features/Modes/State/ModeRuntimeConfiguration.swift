@@ -34,9 +34,7 @@ struct EnhancementRuntimeConfiguration {
     let provider: AIProvider?
     let modelName: String?
     let targetTranslationLanguage: String?
-    let useClipboardContext: Bool
     let useSelectedTextContext: Bool
-    let useScreenCaptureContext: Bool
 
     init(
         mode: ModeConfig?,
@@ -45,9 +43,7 @@ struct EnhancementRuntimeConfiguration {
         provider: AIProvider?,
         modelName: String?,
         targetTranslationLanguage: String? = nil,
-        useClipboardContext: Bool,
-        useSelectedTextContext: Bool,
-        useScreenCaptureContext: Bool
+        useSelectedTextContext: Bool
     ) {
         self.mode = mode
         self.isEnabled = isEnabled
@@ -55,9 +51,7 @@ struct EnhancementRuntimeConfiguration {
         self.provider = provider
         self.modelName = modelName
         self.targetTranslationLanguage = targetTranslationLanguage
-        self.useClipboardContext = useClipboardContext
         self.useSelectedTextContext = useSelectedTextContext
-        self.useScreenCaptureContext = useScreenCaptureContext
     }
 
     func replacingPrompt(_ prompt: CustomPrompt) -> EnhancementRuntimeConfiguration {
@@ -68,9 +62,7 @@ struct EnhancementRuntimeConfiguration {
             provider: provider,
             modelName: modelName,
             targetTranslationLanguage: targetTranslationLanguage,
-            useClipboardContext: useClipboardContext,
-            useSelectedTextContext: useSelectedTextContext,
-            useScreenCaptureContext: useScreenCaptureContext
+            useSelectedTextContext: useSelectedTextContext
         )
     }
 }
@@ -174,12 +166,13 @@ enum ModeRuntimeResolver {
         aiService: AIService
     ) -> EnhancementRuntimeConfiguration {
         let mode = mode ?? ModeManager.shared.currentEffectiveConfiguration
+        let extracting = mode?.activeActionLibrary != nil || (mode?.outputMode == .customCommand && mode?.customCommand?.parameterSchema != nil)
         let provider = resolvedProvider(
             providerName: mode?.selectedAIProvider,
             aiService: aiService
         )
         let prompt =
-            provider == .voiceInkRefine
+            (provider == .voiceInkRefine || extracting)
             ? nil
             : resolvedPrompt(
                 promptId: mode?.selectedPrompt,
@@ -198,9 +191,7 @@ enum ModeRuntimeResolver {
             provider: provider,
             modelName: modelName,
             targetTranslationLanguage: provider == .voiceInkRefine ? nil : mode?.targetTranslationLanguage,
-            useClipboardContext: provider == .voiceInkRefine ? false : mode?.useClipboardContext ?? false,
-            useSelectedTextContext: provider == .voiceInkRefine ? false : mode?.useSelectedTextContext ?? true,
-            useScreenCaptureContext: provider == .voiceInkRefine ? false : mode?.useScreenCapture ?? false
+            useSelectedTextContext: provider == .voiceInkRefine || extracting ? false : mode?.useSelectedTextContext ?? false
         )
     }
 
@@ -210,6 +201,7 @@ enum ModeRuntimeResolver {
         aiService: AIService
     ) -> EnhancementRuntimeConfiguration? {
         let mode = mode ?? ModeManager.shared.currentEffectiveConfiguration
+        if mode?.outputMode == .customCommand, mode?.activeActionLibrary != nil || mode?.customCommand?.parameterSchema != nil { return nil }
         let generalProviders = aiService.connectedProviders.filter { $0 != .voiceInkRefine }
         guard !generalProviders.isEmpty else { return nil }
 
@@ -242,9 +234,7 @@ enum ModeRuntimeResolver {
             provider: provider,
             modelName: modelName,
             targetTranslationLanguage: nil,
-            useClipboardContext: mode?.useClipboardContext ?? false,
-            useSelectedTextContext: mode?.isAIEnhancementEnabled == true ? (mode?.useSelectedTextContext ?? true) : true,
-            useScreenCaptureContext: mode?.useScreenCapture ?? false
+            useSelectedTextContext: mode?.isAIEnhancementEnabled == true && mode?.useSelectedTextContext == true
         )
     }
 
@@ -255,7 +245,7 @@ enum ModeRuntimeResolver {
             mode: mode,
             outputMode: mode?.outputMode ?? .paste,
             autoSendKey: mode?.outputMode == .paste ? (mode?.autoSendKey ?? .none) : .none,
-            customCommand: mode?.customCommand
+            customCommand: mode?.activeActionLibrary == nil ? mode?.customCommand : nil
         )
     }
 

@@ -58,7 +58,7 @@ final class APIKeyManager {
         bumpMutationVersion()
         if success {
             logger.info(
-                "Saved API key for provider: \(provider, privacy: .public) with key: \(keyIdentifier, privacy: .public)"
+                "Saved API key for provider: \(provider, privacy: .public) with key: \(keyIdentifier, privacy: .private)"
             )
         }
         return success

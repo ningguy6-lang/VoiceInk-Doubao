@@ -1,23 +1,5 @@
 import SwiftUI
 
-struct DashboardInsightCardBackground: View {
-    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    var cornerRadius: CGFloat = 14
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
-        shape
-            .fill(AppTheme.Insights.card)
-            .overlay {
-                if colorSchemeContrast == .increased {
-                    shape
-                        .strokeBorder(AppTheme.Insights.border, lineWidth: 1)
-                }
-            }
-    }
-}
-
 extension View {
     func dashboardInsightCardStyle(
         padding: CGFloat = 22,
@@ -25,7 +7,7 @@ extension View {
     ) -> some View {
         self.padding(padding)
             .frame(maxWidth: .infinity, alignment: alignment)
-            .background(DashboardInsightCardBackground())
+            .background(WorkspaceSurface())
     }
 }
 

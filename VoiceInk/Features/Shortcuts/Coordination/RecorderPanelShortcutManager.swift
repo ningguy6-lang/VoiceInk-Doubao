@@ -14,7 +14,7 @@ final class RecorderPanelShortcutManager: ObservableObject {
     private var modeAvailabilityObserver: NSObjectProtocol?
     private var recordingStateCancellable: AnyCancellable?
     private var observedSendKey: FinishAndSendKey
-    private let visibleRecorderMonitor: ShortcutMonitor
+    let visibleRecorderMonitor: ShortcutMonitor
     private var latestPanelVisible = false
     private var latestRecordingState: RecordingState = .idle
     private var latestActiveModeID: UUID?
@@ -71,12 +71,14 @@ final class RecorderPanelShortcutManager: ObservableObject {
             }
         }
         setupVisibilityObserver()
-        activeModeCancellable = ModeManager.shared.$activeConfiguration.sink { [weak self] newConfig in
-            guard let self else { return }
-            self.latestActiveModeID = newConfig?.id ?? ModeManager.shared.currentEffectiveConfiguration?.id
-            guard self.latestPanelVisible else { return }
-            self.refreshVisibleShortcuts(reason: "active-mode-changed")
-        }
+        activeModeCancellable = ModeManager.shared.$activeConfiguration
+            .combineLatest(recorderUIManager.recordingModeIDPublisher)
+            .sink { [weak self] config, temporaryID in
+                guard let self else { return }
+                self.latestActiveModeID = temporaryID ?? config?.id ?? ModeManager.shared.currentEffectiveConfiguration?.id
+                guard self.latestPanelVisible else { return }
+                self.refreshVisibleShortcuts(reason: "active-mode-changed")
+            }
         recordingStateCancellable = recorderUIManager.recordingStatePublisher?.sink { [weak self] state in
             guard let self else { return }
             let previousState = self.latestRecordingState
@@ -127,7 +129,8 @@ final class RecorderPanelShortcutManager: ObservableObject {
     }
 
     private var canUseModeShortcuts: Bool {
-        !ModeManager.shared.enabledConfigurations.isEmpty
+        latestRecordingState == .recording && recorderUIManager.supportsInRecordingCommands
+            && !ModeManager.shared.enabledConfigurations.isEmpty
     }
 
     private func resetEscapeState() {
@@ -166,7 +169,7 @@ final class RecorderPanelShortcutManager: ObservableObject {
         let activeModeID = latestActiveModeID ?? ModeManager.shared.currentEffectiveConfiguration?.id
         let isHoldingRecordingKey = heldRecordingShortcut() != nil
 
-        if isActivelyRecording {
+        if isActivelyRecording && recorderUIManager.supportsInRecordingCommands {
             // Re-use each enabled mode's assigned key shortcut for mid-recording switching.
             // In toggle mode, leave the currently active mode's own shortcut to ModeShortcutManager so it still stops recording.
             for mode in enabledModes {
@@ -181,19 +184,14 @@ final class RecorderPanelShortcutManager: ObservableObject {
                 shortcuts[.recorderPanelSwitchMode(mode.id)] = modeShortcut
             }
 
-            if recorderUIManager.canSplitInstructionWhenRecording,
-                let splitShortcut = resolvedSplitInstructionShortcut(enabledModes: enabledModes)
-            {
+            if let splitShortcut = ShortcutAction.effectiveSplitInstructionShortcut() {
                 shortcuts[.splitInstruction] = splitShortcut
             }
         }
 
         if canUseModeShortcuts {
-            for (index, keyCode) in Self.digitKeyCodes.enumerated() {
-                shortcuts[.recorderPanelMode(index)] = .key(
-                    keyCode: keyCode,
-                    modifierFlags: [.option]
-                )
+            for (index, shortcut) in ShortcutAction.recordingModeShortcuts.prefix(enabledModes.count).enumerated() {
+                shortcuts[.recorderPanelMode(index)] = shortcut
             }
         }
 
@@ -219,23 +217,6 @@ final class RecorderPanelShortcutManager: ObservableObject {
             onShortcutUp: { _, _ in },
             reason: reason
         )
-    }
-
-    private func resolvedSplitInstructionShortcut(enabledModes: [ModeConfig]) -> Shortcut? {
-        if let explicit = ShortcutStore.shortcut(for: .splitInstruction) {
-            return explicit
-        }
-        guard !ShortcutStore.isShortcutCleared(for: .splitInstruction) else {
-            return nil
-        }
-        let fallback = ShortcutAction.defaultSplitInstructionShortcut
-        let occupiedByOther =
-            enabledModes.compactMap { ShortcutStore.shortcut(for: .mode($0.id)) }
-            + Array(ShortcutStore.shortcuts(for: ShortcutAction.legacyKeyboardShortcutActions).values)
-        if occupiedByOther.contains(where: { $0.conflicts(with: fallback) }) {
-            return nil
-        }
-        return fallback
     }
 
     private func handleRecorderPanelShortcut(_ action: ShortcutAction) async {
@@ -363,17 +344,4 @@ final class RecorderPanelShortcutManager: ObservableObject {
         visibleRecorderMonitor.stop(reason: "deinit")
         resetEscapeState()
     }
-
-    private static let digitKeyCodes: [UInt16] = [
-        UInt16(kVK_ANSI_1),
-        UInt16(kVK_ANSI_2),
-        UInt16(kVK_ANSI_3),
-        UInt16(kVK_ANSI_4),
-        UInt16(kVK_ANSI_5),
-        UInt16(kVK_ANSI_6),
-        UInt16(kVK_ANSI_7),
-        UInt16(kVK_ANSI_8),
-        UInt16(kVK_ANSI_9),
-        UInt16(kVK_ANSI_0),
-    ]
 }

@@ -132,7 +132,7 @@ final class StreamingTranscriptionSession: TranscriptionSession {
             } catch {
                 guard !Task.isCancelled else { return }
                 let desc = error.localizedDescription
-                self.logger.error("❌ Failed to start streaming: \(desc, privacy: .public)")
+                self.logger.error("❌ Failed to start streaming: \(desc, privacy: .private)")
                 self.streamingFailed = true
                 self.startupError = error
             }
@@ -193,7 +193,7 @@ final class StreamingTranscriptionSession: TranscriptionSession {
                 if let error = error as? ElevenLabsStreamingError, !error.allowsBatchFallback {
                     throw error
                 }
-                logger.error("❌ Streaming failed, falling back to batch: \(error, privacy: .public)")
+                logger.error("❌ Streaming failed, falling back to batch: \(error, privacy: .private)")
             }
         }
 
@@ -205,7 +205,7 @@ final class StreamingTranscriptionSession: TranscriptionSession {
 
         let fallbackStart = Date()
         logger.notice(
-            "Using batch fallback for \(model.displayName, privacy: .public) file=\(audioURL.lastPathComponent, privacy: .public)"
+            "Using batch fallback for \(model.displayName, privacy: .public) file=\(audioURL.lastPathComponent, privacy: .private)"
         )
         let text = try await fallbackService.transcribe(
             audioURL: audioURL, model: model, context: context.withVocabulary(vocabulary)

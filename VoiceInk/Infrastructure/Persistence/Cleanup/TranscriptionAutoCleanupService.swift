@@ -86,12 +86,12 @@ final class TranscriptionAutoCleanupService {
                 do {
                     try FileManager.default.removeItem(at: audioURL)
                 } catch {
-                    logger.error("Failed to delete audio file: \(error, privacy: .public)")
+                    logger.error("Failed to delete audio file: \(error, privacy: .private)")
                 }
             }
             NotificationCenter.default.post(name: .transcriptionDeleted, object: nil)
         } catch {
-            logger.error("Failed to save after transcription deletion: \(error, privacy: .public)")
+            logger.error("Failed to save after transcription deletion: \(error, privacy: .private)")
         }
     }
 
@@ -112,7 +112,7 @@ final class TranscriptionAutoCleanupService {
                 NotificationCenter.default.post(name: .transcriptionDeleted, object: nil)
             }
         } catch {
-            logger.error("Failed during transcription cleanup: \(error, privacy: .public)")
+            logger.error("Failed during transcription cleanup: \(error, privacy: .private)")
         }
     }
 
@@ -128,7 +128,7 @@ final class TranscriptionAutoCleanupService {
                 logger.notice("Cleaned up \(deletedCount, privacy: .public) orphan audio file(s)")
             }
         } catch {
-            logger.error("Failed during orphan audio cleanup: \(error, privacy: .public)")
+            logger.error("Failed during orphan audio cleanup: \(error, privacy: .private)")
         }
     }
 
